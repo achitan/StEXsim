@@ -1,5 +1,7 @@
 #include <iostream>
 #include <string>
+#include <vector>
+#include <map>
 #include <random>
 #include <algorithm>
 
@@ -13,7 +15,6 @@
 unsigned int Market::date = 0;
 
 int main() {
-	// 1. Initialize Market with 100 Tickers and 50 Players
 	long no_tickers = 2400;
 	long no_players = 10000;
 	try {
@@ -21,14 +22,22 @@ int main() {
 
 		std::cout << "Starting Stock Exchange Simulation with " << no_tickers << " Tickers and " << no_players << " Players...\n" << std::endl;
 
-		// 2. Run simulation loop for 30 trading days
-		const int tradingDays = 365;
-		for (int day = 1; day <= tradingDays; ++day) {
-			market.updateMarket(); // Drives LOB matching engine and player strategies
-			//std::cout << "Completed Trading Day: " << market.getDate() << std::endl;
+		// 1. Record initial net worth for all players before the simulation starts
+		std::map<std::string, double> initialNetWorths;
+		const auto& initialTickers = market.getTickers();
+		for (const auto& p : market.getPlayers()) {
+			initialNetWorths[p.getName()] = p.calculateNetWorth(initialTickers);
 		}
 
-		// 3. Find an active ticker using your getTickerPriceHisto method
+		// 2. Run simulation loop for 365 trading days
+		const int tradingDays = 365;
+		for (int day = 1; day <= tradingDays; ++day) {
+			std::cout << "Simulating day " << day << "...";
+			market.updateMarket();
+			std::cout << "done." << std::endl;
+		}
+
+		// 3. Find an active ticker for Bollinger Bands chart overlay
 		std::vector<double> targetTickerPrices;
 		std::string selectedTickerName = "None";
 
@@ -41,75 +50,99 @@ int main() {
 				double minP = *std::min_element(history.begin(), history.end());
 				double maxP = *std::max_element(history.begin(), history.end());
 
-				// Select the first ticker that experienced price movement
 				if ((maxP / minP) > buffRatio) {
 					targetTickerPrices = history;
 					selectedTickerName = tName;
 					buffRatio = maxP / minP;
-					//break;
 				}
 			}
 		}
 
-		// Fallback if no volatile ticker found yet
 		if (targetTickerPrices.size() < 5 && !market.getTickers().empty()) {
 			selectedTickerName = market.getTickers()[0].getName();
 			targetTickerPrices = market.getTickerPriceHisto(selectedTickerName);
 		}
 
-		// Ultimate fallback dummy data if history is empty
 		if (targetTickerPrices.size() < 5) {
 			targetTickerPrices = { 50.0, 51.5, 50.2, 53.0, 52.1, 55.4, 54.0, 57.2, 56.5, 60.0 };
 			selectedTickerName = "DemoTicker";
 		}
 
-		// 4. Calculate Bollinger Bands (using standard BollingerBands struct)
+		// 4. Calculate Bollinger Bands & Render Price Chart
 		BollingerBands bb = TechnicalAnalyzer::calculateBollingerBands(targetTickerPrices, 5, 2.0);
 
-		// 5. Render Actual Prices & Technical Overlay using ASCII Plotter
 		std::cout << "\n--- ASCII Chart: Prices (" << selectedTickerName << ") ---\n" << std::endl;
-		Plotter plotter(60, 20);
+		Plotter pricePlotter(60, 20);
 
-		// Plot actual prices and indicator lines
-		plotter.plot_line(bb.upperBand, '+');
-		plotter.plot_line(bb.middleBand, '=');
-		plotter.plot_line(bb.lowerBand, '+');
-		plotter.plot_line(targetTickerPrices);
-		plotter.render();
+		pricePlotter.plot_line(bb.upperBand, '+');
+		pricePlotter.plot_line(bb.middleBand, '=');
+		pricePlotter.plot_line(bb.lowerBand, '+');
+		pricePlotter.plot_line(targetTickerPrices, '*');
+		pricePlotter.render();
 
 		std::cout << "\nSimulation completed successfully!" << std::endl;
 
-		// --- LEADERBOARD ---
-		std::cout << "\n=============================================" << std::endl;
-		std::cout << "         FINAL LEADERBOARD (TOP 3)           " << std::endl;
-		std::cout << "=============================================" << std::endl;
+		// 5. Filter & Evaluate Players (Exclude Investment Banks = Typology 5)
+		const auto& finalTickers = market.getTickers();
+		std::vector<Player> retailPlayers;
 
-		std::vector<Player> allPlayers = market.getPlayers();
+		for (const auto& p : market.getPlayers()) {
+			if (p.getBehaviour() != 5) {
+				retailPlayers.push_back(p);
+			}
+		}
 
-		std::sort(allPlayers.begin(), allPlayers.end(), [&market](const Player& a, const Player& b) {
-			return a.calculateNetWorth(market.getTickers()) > b.calculateNetWorth(market.getTickers());
+		// --- LEADERBOARD (TOP 3 BY PERCENTAGE RETURN, EXCLUDING BANKS) ---
+		std::sort(retailPlayers.begin(), retailPlayers.end(), [&](const Player& a, const Player& b) {
+			double initA = initialNetWorths[a.getName()];
+			double finalA = a.calculateNetWorth(finalTickers);
+			double retA = (initA > 0.0) ? (finalA - initA) / initA : 0.0;
+
+			double initB = initialNetWorths[b.getName()];
+			double finalB = b.calculateNetWorth(finalTickers);
+			double retB = (initB > 0.0) ? (finalB - initB) / initB : 0.0;
+
+			return retA > retB;
 			});
 
-		for (size_t i = 3; i < std::min<size_t>(6, allPlayers.size()); ++i) {
-			const auto& p = allPlayers[i];
-			double netWorth = p.calculateNetWorth(market.getTickers());
+		std::cout << "\n=============================================" << std::endl;
+		std::cout << "     FINAL LEADERBOARD (TOP 3 RETURN %)      " << std::endl;
+		std::cout << "=============================================" << std::endl;
 
-			std::cout << i - 2 << ". Player Name: " << p.getName()
+		for (size_t i = 0; i < std::min<size_t>(3, retailPlayers.size()); ++i) {
+			const auto& p = retailPlayers[i];
+			double finalNW = p.calculateNetWorth(finalTickers);
+			double initNW = initialNetWorths[p.getName()];
+			double returnPct = (initNW > 0.0) ? ((finalNW - initNW) / initNW) * 100.0 : 0.0;
+
+			std::cout << i + 1 << ". Player Name: " << p.getName()
 				<< " | Typology: " << p.getBehaviour()
-				<< " | Net Worth: $" << netWorth
-				<< " | Cash Capital: $" << p.getCapital() << std::endl;
-
-			std::cout << "   Portfolio Holdings:" << std::endl;
-			if (p.getPortfolio().empty()) {
-				std::cout << "     - (None)" << std::endl;
-			}
-			else {
-				for (const auto& holding : p.getPortfolio()) {
-					std::cout << "     - " << holding.first << ": " << holding.second << " shares" << std::endl;
-				}
-			}
+				<< " | Return: " << returnPct << "%"
+				<< " | Net Worth: $" << finalNW << std::endl;
 			std::cout << "---------------------------------------------" << std::endl;
 		}
+
+		// --- HISTOGRAM: BEHAVIORS OF TOP 100 PLAYERS BY PERCENTAGE RETURN ---
+		std::vector<double> top100Behaviors;
+		std::map<int, int> behaviorCounts = { { 1, 0 },{ 2, 0 },{ 3, 0 },{ 4, 0 } };
+		size_t topCount = std::min<size_t>(100, retailPlayers.size());
+
+		for (size_t i = 0; i < topCount; ++i) {
+			int b = retailPlayers[i].getBehaviour();
+			top100Behaviors.push_back(static_cast<double>(b));
+			behaviorCounts[b]++;
+		}
+
+		std::cout << "\n--- Histogram: Behavior Distribution of Top " << topCount << " Players (by Return %) ---" << std::endl;
+		std::cout << "Typologies -> 1: Noise (" << behaviorCounts[1] << ") | "
+			<< "2: Momentum (" << behaviorCounts[2] << ") | "
+			<< "3: Value (" << behaviorCounts[3] << ") | "
+			<< "4: RNN (" << behaviorCounts[4] << ")\n" << std::endl;
+
+		Plotter histoPlotter(60, 20);
+		histoPlotter.plot_histo(top100Behaviors, 4);
+		histoPlotter.render();
+
 	}
 	catch (const MarketException& e) {
 		std::cerr << "\n[CRITICAL MARKET ERROR] " << e.what() << std::endl;

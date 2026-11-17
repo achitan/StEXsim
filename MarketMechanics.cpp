@@ -58,6 +58,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
 
                 // 1. Update Ticker Price & Volume
                 ticker.emitVolume(tradeQty, executionPrice);
+                ticker.setPrice(executionPrice);
 
                 // 2. Locate Buyer and Seller
                 Player* buyer = findPlayer(bestBid.playerName);

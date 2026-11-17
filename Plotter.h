@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <limits>
 
 class Plotter {
 private:
@@ -16,6 +17,7 @@ private:
     struct Series {
         std::vector<double> data;
         char marker;
+        bool is_histo = false;
     };
     std::vector<Series> m_series_list;
 

@@ -29,12 +29,42 @@ void Plotter::plot_char(size_t x, size_t y, char c) {
 
 void Plotter::plot_line(const std::vector<double>& data, char marker) {
     if (!data.empty()) {
-        m_series_list.push_back({ data, marker });
+        m_series_list.push_back({ data, marker, false });
     }
 }
 
 void Plotter::plot_histo(const std::vector<double>& data, size_t noBins) {
-    plot_line(data, '_');
+    if (data.empty() || noBins == 0) return;
+
+    auto [min_it, max_it] = std::minmax_element(data.begin(), data.end());
+    double min_val = *min_it;
+    double max_val = *max_it;
+
+    std::vector<double> bins(noBins, 0.0);
+
+    // If data consists of 1-based category IDs (1..noBins), map directly to bins[val - 1]
+    if (min_val >= 1.0 && max_val <= static_cast<double>(noBins) &&
+        std::all_of(data.begin(), data.end(), [](double v) { return std::floor(v) == v; })) {
+        for (double v : data) {
+            size_t idx = static_cast<size_t>(v) - 1;
+            if (idx < noBins) bins[idx] += 1.0;
+        }
+    }
+    else {
+        double range = max_val - min_val;
+        if (range == 0.0) {
+            bins[0] = static_cast<double>(data.size());
+        }
+        else {
+            for (double v : data) {
+                size_t idx = static_cast<size_t>(((v - min_val) / range) * noBins);
+                if (idx >= noBins) idx = noBins - 1;
+                bins[idx] += 1.0;
+            }
+        }
+    }
+
+    m_series_list.push_back({ bins, '#', true });
 }
 
 void Plotter::render() const {
@@ -50,12 +80,19 @@ void Plotter::render() const {
     double global_min = std::numeric_limits<double>::max();
     double global_max = std::numeric_limits<double>::lowest();
     size_t max_data_size = 0;
+    bool has_histo = false;
 
     for (const auto& series : m_series_list) {
         auto [min_it, max_it] = std::minmax_element(series.data.begin(), series.data.end());
         if (*min_it < global_min) global_min = *min_it;
         if (*max_it > global_max) global_max = *max_it;
         if (series.data.size() > max_data_size) max_data_size = series.data.size();
+        if (series.is_histo) has_histo = true;
+    }
+
+    // Anchor histogram baseline at 0.0 so bar heights reflect actual counts
+    if (has_histo && global_min > 0.0) {
+        global_min = 0.0;
     }
 
     double range = global_max - global_min;
@@ -69,31 +106,59 @@ void Plotter::render() const {
         const auto& data = series.data;
         char marker = series.marker;
 
-        for (size_t x_screen = 1; x_screen <= plot_width; ++x_screen) {
-            double x_ratio = static_cast<double>(x_screen - 1) / (plot_width - 1);
-            size_t data_idx = static_cast<size_t>(std::round(x_ratio * (data.size() - 1)));
-            if (data_idx >= data.size()) data_idx = data.size() - 1;
+        if (series.is_histo) {
+            size_t num_bins = data.size();
+            for (size_t x_screen = 1; x_screen <= plot_width; ++x_screen) {
+                double x_ratio = static_cast<double>(x_screen - 1) / plot_width;
+                size_t bin_idx = static_cast<size_t>(x_ratio * num_bins);
+                if (bin_idx >= num_bins) bin_idx = num_bins - 1;
 
-            double norm_y = (data[data_idx] - global_min) / range;
-            if (norm_y < 0.0) norm_y = 0.0;
-            if (norm_y > 1.0) norm_y = 1.0;
+                // Leave a 1-column visual gap between adjacent histogram bars when space permits
+                if (plot_width >= num_bins * 3 && x_screen < plot_width) {
+                    size_t next_bin = static_cast<size_t>((static_cast<double>(x_screen) / plot_width) * num_bins);
+                    if (next_bin != bin_idx) continue;
+                }
 
-            size_t y_screen = 1 + static_cast<size_t>(std::round(norm_y * (plot_height - 1)));
-            mutable_this->plot_char(x_screen, y_screen, marker);
+                double val = data[bin_idx];
+                if (val <= 0.0) continue;
+
+                double norm_y = (val - global_min) / range;
+                if (norm_y < 0.0) norm_y = 0.0;
+                if (norm_y > 1.0) norm_y = 1.0;
+
+                size_t y_top = 1 + static_cast<size_t>(std::round(norm_y * (plot_height - 1)));
+                for (size_t y = 1; y <= y_top; ++y) {
+                    mutable_this->plot_char(x_screen, y, marker);
+                }
+            }
+        }
+        else {
+            for (size_t x_screen = 1; x_screen <= plot_width; ++x_screen) {
+                double x_ratio = (plot_width > 1) ? static_cast<double>(x_screen - 1) / (plot_width - 1) : 0.0;
+                size_t data_idx = (data.size() > 1) ? static_cast<size_t>(std::round(x_ratio * (data.size() - 1))) : 0;
+                if (data_idx >= data.size()) data_idx = data.size() - 1;
+
+                double norm_y = (data[data_idx] - global_min) / range;
+                if (norm_y < 0.0) norm_y = 0.0;
+                if (norm_y > 1.0) norm_y = 1.0;
+
+                size_t y_screen = 1 + static_cast<size_t>(std::round(norm_y * (plot_height - 1)));
+                mutable_this->plot_char(x_screen, y_screen, marker);
+            }
         }
     }
 
     // 3. Draw 5 Ordinate (Y-Axis) Ticks & Values on the Left Border
     for (int i = 0; i < 5; ++i) {
-        double ratio = static_cast<double>(i) / 4.0; // 0.0, 0.25, 0.5, 0.75, 1.0
+        double ratio = static_cast<double>(i) / 4.0;
         double val = global_min + ratio * range;
 
         size_t canvas_row;
         if (i == 0) {
-            canvas_row = m_height - 1; // Bottom
+            canvas_row = m_height - 1;
         }
         else if (i == 4) {
-            canvas_row = 0;            // Top
+            canvas_row = 0;
         }
         else {
             size_t y_screen = 1 + static_cast<size_t>(std::round(ratio * (plot_height - 1)));
@@ -111,32 +176,48 @@ void Plotter::render() const {
         }
     }
 
-    // 4. Draw 5 Abscissa (X-Axis) Ticks & Indices along the Bottom Border
-    for (int i = 0; i < 5; ++i) {
-        double ratio = static_cast<double>(i) / 4.0; // 0.0, 0.25, 0.5, 0.75, 1.0
-        size_t data_idx = static_cast<size_t>(std::round(ratio * (max_data_size - 1))) + 1;
-        std::string idx_str = std::to_string(data_idx);
-
-        if (i == 0) {
-            for (size_t j = 0; j < idx_str.length() && (j + 1) < m_width; ++j) {
-                mutable_this->m_canvas[m_height - 1][j + 1] = idx_str[j];
-            }
-        }
-        else if (i == 4) {
-            size_t col = m_width - 1 - idx_str.length();
-            if (col > 5) {
+    // 4. Draw Abscissa (X-Axis) Ticks & Indices along the Bottom Border
+    if (has_histo && max_data_size > 0 && max_data_size <= 10) {
+        // Center each tick label beneath its corresponding histogram bar
+        for (size_t b = 0; b < max_data_size; ++b) {
+            std::string idx_str = std::to_string(b + 1);
+            size_t col = 1 + static_cast<size_t>(((b + 0.5) / max_data_size) * plot_width);
+            if (col > 4 && col + idx_str.length() < m_width - 1) {
                 mutable_this->m_canvas[m_height - 1][col - 1] = '^';
                 for (size_t j = 0; j < idx_str.length(); ++j) {
                     mutable_this->m_canvas[m_height - 1][col + j] = idx_str[j];
                 }
             }
         }
-        else {
-            size_t col = 1 + static_cast<size_t>(std::round(ratio * (plot_width - 1)));
-            if (col + idx_str.length() < m_width - 1) {
-                mutable_this->m_canvas[m_height - 1][col - 1] = '^';
-                for (size_t j = 0; j < idx_str.length(); ++j) {
-                    mutable_this->m_canvas[m_height - 1][col + j] = idx_str[j];
+    }
+    else {
+        size_t num_x_ticks = std::min<size_t>(5, std::max<size_t>(1, max_data_size));
+        for (size_t i = 0; i < num_x_ticks; ++i) {
+            double ratio = (num_x_ticks > 1) ? static_cast<double>(i) / (num_x_ticks - 1) : 0.0;
+            size_t data_idx = (max_data_size > 1) ? static_cast<size_t>(std::round(ratio * (max_data_size - 1))) + 1 : 1;
+            std::string idx_str = std::to_string(data_idx);
+
+            if (i == 0) {
+                for (size_t j = 0; j < idx_str.length() && (j + 1) < m_width; ++j) {
+                    mutable_this->m_canvas[m_height - 1][j + 1] = idx_str[j];
+                }
+            }
+            else if (i == num_x_ticks - 1) {
+                size_t col = m_width - 1 - idx_str.length();
+                if (col > 5) {
+                    mutable_this->m_canvas[m_height - 1][col - 1] = '^';
+                    for (size_t j = 0; j < idx_str.length(); ++j) {
+                        mutable_this->m_canvas[m_height - 1][col + j] = idx_str[j];
+                    }
+                }
+            }
+            else {
+                size_t col = 1 + static_cast<size_t>(std::round(ratio * (plot_width - 1)));
+                if (col + idx_str.length() < m_width - 1) {
+                    mutable_this->m_canvas[m_height - 1][col - 1] = '^';
+                    for (size_t j = 0; j < idx_str.length(); ++j) {
+                        mutable_this->m_canvas[m_height - 1][col + j] = idx_str[j];
+                    }
                 }
             }
         }

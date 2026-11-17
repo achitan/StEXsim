@@ -5,6 +5,7 @@
 #include <vector>
 #include <map>
 #include "Ticker.h"
+#include "TechnicalAnalyzer.h" // Include RNNAnalyzer
 
 class Player {
 private:
@@ -15,9 +16,14 @@ private:
 	double m_capital;
 	int m_behaviour;
 
+	// Persistent RNN Analyzer and local price history per player
+	RNNAnalyzer m_rnnAnalyzer;
+	std::map<std::string, std::vector<double>> m_localPriceHistory;
+
 public:
 	Player(std::string n);
 	Player(std::string n, double c);
+	Player(std::string n, double c, int b);
 
 	void setBehaviour(int b);
 	int getBehaviour() const;

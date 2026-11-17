@@ -75,17 +75,15 @@ void Market::createPlayers(long m) {
     std::random_device rd;
     std::default_random_engine re(rd());
 
-    // Standard retail capital range
-    std::uniform_int_distribution<long long> r_longlong(1'000, 1'000'000);
-    // Massive capital range for Investment Banks (e.g., 50M to 200M)
-    std::uniform_int_distribution<long long> r_ib_capital(50'000'000, 200'000'000);
+    std::uniform_int_distribution<long long> r_longlong(1'000, 1'000'000); // Retail capital
+    std::uniform_int_distribution<long long> r_ib_capital(50'000'000, 200'000'000); // Massive IB capital
 
-    // Uniform random integer generator for retail typologies: 1 (Noise), 2 (Momentum), 3 (Value)
-    std::uniform_int_distribution<int> r_behavior(1, 3);
+    // Uniform random integer generator for retail/algorithmic typologies: 1 to 4
+    std::uniform_int_distribution<int> r_behavior(1, 4);
 
     std::uniform_int_distribution<size_t> distTick(0, this->m_tickerV.size() - 1);
     std::uniform_real_distribution<double> distShares(10.0, 100.0);
-    std::uniform_real_distribution<double> distIB_Shares(1000.0, 5000.0); // Heavier starting inventory for IBs
+    std::uniform_real_distribution<double> distIB_Shares(1000.0, 5000.0);
 
     for (auto& c : capitals) {
         c = r_longlong(re);
@@ -95,20 +93,18 @@ void Market::createPlayers(long m) {
     long playerIndex = 0;
 
     for (auto& p : players) {
-        // Designate the first few players (e.g., playerIndex < 3) as Investment Banks (Typology 4)
+        // Designate the first 3 players as Investment Banks (Behavior 5)
         if (playerIndex < 3) {
-            long long massiveCapital = r_ib_capital(re);
-            Player ibPlayer(p, massiveCapital);
-            ibPlayer.setBehaviour(4); // Investment Bank behavior
+            Player ibPlayer(p, r_ib_capital(re));
+            ibPlayer.setBehaviour(5); // Investment Bank behavior
 
-            // Give them heavy starting inventory
             std::string randomTicker = this->m_tickerV[distTick(re)].getName();
             ibPlayer.addPortofolio(randomTicker, distIB_Shares(re));
 
             this->m_playerV.push_back(ibPlayer);
         }
         else {
-            // Standard retail/algorithmic players (1, 2, or 3)
+            // Standard retail / algorithmic players (Behaviors 1 through 4)
             Player newPlayer(p, *iterCs);
             newPlayer.setBehaviour(r_behavior(re));
 
@@ -130,7 +126,10 @@ void Market::updateMarket() {
         player.handleBankruptcy(this->m_tickerV);
     }
 
-    // 2. Standard daily order placement & mechanics processing
+    // 2. Process daily random market shock events
+    MarketEvent::processEvents(this->m_tickerV, date);
+
+    // 3. Standard daily order placement & mechanics processing
     this->placeOrders();
     this->m_mechanics.processBook(this->m_tickerV, this->m_playerV);
 
