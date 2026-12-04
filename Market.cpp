@@ -1,7 +1,8 @@
 #include "Market.h"
 #include "MarketEvent.h"
 
-Market::Market(long long n, long m) : m_mechanics(500) {
+Market::Market(long long n, long m)
+    : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)) {
     this->m_playerV.clear();
     this->m_tickerV.clear();
     this->createTickers(n);
@@ -11,7 +12,8 @@ Market::Market(long long n, long m) : m_mechanics(500) {
     this->updateIndeces();
 }
 
-Market::Market(std::vector<Ticker> ts, std::vector<Player> ps) : m_mechanics(500) {
+Market::Market(std::vector<Ticker> ts, std::vector<Player> ps)
+    : m_mechanics(std::max<long long>(5000, static_cast<long long>(ps.size()) * 2)) {
     this->m_playerV.clear();
     this->m_tickerV.clear();
     this->m_playerV = ps;
@@ -21,7 +23,7 @@ Market::Market(std::vector<Ticker> ts, std::vector<Player> ps) : m_mechanics(500
     this->updateIndeces();
 }
 
-Market::Market(std::vector<Ticker> ts) : m_mechanics(500) {
+Market::Market(std::vector<Ticker> ts) : m_mechanics(10000) {
     this->m_tickerV.clear();
     this->m_playerV.clear();
     this->m_tickerV = ts;
@@ -29,14 +31,14 @@ Market::Market(std::vector<Ticker> ts) : m_mechanics(500) {
 }
 
 void Market::createTickers(long long n) {
-    std::vector<std::string> ticks(n);
+    std::vector<std::string> ticks(static_cast<size_t>(n));
     std::random_device rd;
     std::default_random_engine re(rd());
     std::uniform_int_distribution<short> r_char(65, 90);
     for (auto& t : ticks) {
-        t = r_char(re);
-        t += r_char(re);
-        t += r_char(re);
+        t = static_cast<char>(r_char(re));
+        t += static_cast<char>(r_char(re));
+        t += static_cast<char>(r_char(re));
     }
     std::sort(ticks.begin(), ticks.end());
     auto iterTicks = ticks.begin() + 1;
@@ -59,15 +61,15 @@ void Market::createTickers(long long n) {
     auto iterVs = volumes.begin();
     auto iterPs = prices.begin();
     for (auto& t : ticks) {
-        this->m_tickerV.push_back(Ticker(t, *iterVs, *iterPs));
+        this->m_tickerV.push_back(Ticker(t, static_cast<double>(*iterVs), *iterPs));
 
         ++iterVs; ++iterPs;
     }
 }
 
 void Market::createPlayers(long m) {
-    std::vector<std::string> players(m);
-    std::vector<long long> capitals(m);
+    std::vector<std::string> players(static_cast<size_t>(m));
+    std::vector<long long> capitals(static_cast<size_t>(m));
     std::string buff("Player");
     long i = 1;
     for (auto& p : players) {
@@ -98,7 +100,7 @@ void Market::createPlayers(long m) {
     for (auto& p : players) {
         // Designate the first 3 players as Investment Banks (Behavior 5)
         if (playerIndex < 3) {
-            Player ibPlayer(p, r_ib_capital(re));
+            Player ibPlayer(p, static_cast<double>(r_ib_capital(re)));
             ibPlayer.setBehaviour(5); // Investment Bank behavior
 
             std::string randomTicker = this->m_tickerV[distTick(re)].getName();
@@ -108,7 +110,7 @@ void Market::createPlayers(long m) {
         }
         else {
             // Standard retail / algorithmic players (Behaviors 1 through 4)
-            Player newPlayer(p, *iterCs);
+            Player newPlayer(p, static_cast<double>(*iterCs));
             newPlayer.setBehaviour(r_behavior(re));
 
             std::string randomTicker = this->m_tickerV[distTick(re)].getName();
@@ -123,18 +125,20 @@ void Market::createPlayers(long m) {
 }
 
 void Market::updateMarket() {
-    // 1. Check margin calls and handle absolute bankruptcy for all players
+    // 1. Trigger preventative margin calls before placing orders
     for (auto& player : this->m_playerV) {
         player.checkAndHandleMarginCall(this->m_tickerV, date, &this->m_tickerIndex);
-        player.handleBankruptcy(this->m_tickerV, &this->m_tickerIndex);
     }
 
-    // 2. Process daily random market shock events
+    // 2. Exogenous events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
-
-    // 3. Standard daily order placement & mechanics processing
     this->placeOrders();
-    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV);
+    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date);
+
+    // 3. Declare bankruptcy for anyone still insolvent AFTER settlement
+    for (auto& player : this->m_playerV) {
+        player.handleBankruptcy(this->m_tickerV, &this->m_tickerIndex);
+    }
 
     ++date;
     this->recordMarket();
@@ -178,6 +182,7 @@ void Market::placeOrders() {
         long long qty;
         bool isBuy;
         size_t playerIdx;
+        unsigned int expiryDay;
     };
 
     std::vector<std::vector<PendingOrder>> threadOrders(numThreads);
@@ -206,11 +211,15 @@ void Market::placeOrders() {
                         if (idxIt != m_tickerIndex.end()) {
                             double basePrice = m_tickerV[idxIt->second].getPrice();
                             if (basePrice > 0.0) {
-                                double targetPrice = basePrice * (1.0 + priceVariance(re));
+                                unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
+                                bool isMarginCall = (expiryDay <= date);
+                                double targetPrice = isMarginCall
+                                    ? basePrice * 1.03
+                                    : basePrice * (1.0 + priceVariance(re));
                                 double quantity = ord.second.first / targetPrice;
                                 if (quantity >= 1.0) {
                                     localOrders.push_back({ idxIt->second, targetPrice,
-                                                            static_cast<long long>(quantity), true, j });
+                                                            static_cast<long long>(quantity), true, j, expiryDay });
                                 }
                             }
                         }
@@ -221,10 +230,16 @@ void Market::placeOrders() {
                         auto idxIt = m_tickerIndex.find(ord.first);
                         if (idxIt != m_tickerIndex.end()) {
                             double basePrice = m_tickerV[idxIt->second].getPrice();
-                            double targetPrice = basePrice * (1.0 + priceVariance(re));
-                            if (ord.second.first >= 1.0) {
-                                localOrders.push_back({ idxIt->second, targetPrice,
-                                                        static_cast<long long>(ord.second.first), false, j });
+                            if (basePrice > 0.0) {
+                                unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
+                                bool isMarginCall = (expiryDay <= date);
+                                double targetPrice = isMarginCall
+                                    ? basePrice * 0.97
+                                    : basePrice * (1.0 + priceVariance(re));
+                                if (ord.second.first >= 1.0) {
+                                    localOrders.push_back({ idxIt->second, targetPrice,
+                                                            static_cast<long long>(ord.second.first), false, j, expiryDay });
+                                }
                             }
                         }
                     }
@@ -239,7 +254,7 @@ void Market::placeOrders() {
     // Single-threaded lock-free merge into order books
     for (const auto& batch : threadOrders) {
         for (const auto& o : batch) {
-            this->m_mechanics.addOrder(o.tickerIdx, o.price, o.qty, o.isBuy, o.playerIdx);
+            this->m_mechanics.addOrder(o.tickerIdx, o.price, o.qty, o.isBuy, o.playerIdx, o.expiryDay);
         }
     }
 }
@@ -264,19 +279,19 @@ unsigned int Market::getDate() {
     return this->date;
 }
 
-double getStdDev(std::vector<double> in) {
-    double n = 0., sumV = 0.;
-    for (auto& val : in) {
+double getStdDev(const std::vector<double>& in) {
+    if (in.empty()) return 0.0;
+    double n = static_cast<double>(in.size());
+    double sumV = 0.;
+    for (double val : in) {
         sumV += val;
-        n++;
     }
     double miu = sumV / n;
     sumV = 0.;
-    for (auto& val : in) {
-        sumV += pow(val - miu, 2.);
+    for (double val : in) {
+        sumV += std::pow(val - miu, 2.);
     }
-    double result = sqrt(sumV / n);
-    return result;
+    return std::sqrt(sumV / n);
 }
 
 void Market::updateIndeces() {

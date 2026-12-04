@@ -17,6 +17,7 @@ private:
     double m_capital;
     int m_behaviour;
     int m_shortCount = 0;
+    bool m_isBankrupt = false;
 
     RNNAnalyzer m_rnnAnalyzer;
     std::vector<size_t> m_watchlist;
@@ -53,6 +54,7 @@ public:
     const std::map<std::string, std::pair<double, int>>& getBuyOrders() const;
     const std::map<std::string, std::pair<double, int>>& getSellOrders() const;
     const std::map<std::string, double>& getPortfolio() const;
+    double getShares(const std::string& tickerName) const;
 
     void addPortofolio(std::string t, double v);
     void makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay);
@@ -60,4 +62,5 @@ public:
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
     void handleBankruptcy(const std::vector<Ticker>& tickers,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
+    bool isBankrupt() const { return m_isBankrupt; }
 };
