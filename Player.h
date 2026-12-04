@@ -16,9 +16,13 @@ private:
 	double m_capital;
 	int m_behaviour;
 
-	// Persistent RNN Analyzer and local price history per player
+	// Persistent RNN Analyzer, fixed watchlist, and local price history per player
 	RNNAnalyzer m_rnnAnalyzer;
+	std::vector<size_t> m_watchlist;
 	std::map<std::string, std::vector<double>> m_localPriceHistory;
+
+	void initWatchlist(size_t totalTickers);
+	void updateWatchlistHistory(const std::vector<Ticker>& tickers);
 
 public:
 	Player(std::string n);

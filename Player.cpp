@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <numeric>
 
 // Constructors (Initializing m_rnnAnalyzer)
 Player::Player(std::string n)
@@ -161,10 +162,59 @@ void Player::handleBankruptcy(const std::vector<Ticker>& tickers) {
     }
 }
 
+void Player::initWatchlist(size_t totalTickers) {
+    if (totalTickers == 0 || !m_watchlist.empty()) return;
+
+    size_t watchlistSize = std::min<size_t>(100, totalTickers);
+    size_t playerHash = std::hash<std::string>{}(this->m_name);
+
+    size_t stride = 1;
+    if (this->m_behaviour == 2) stride = 53;
+    else if (this->m_behaviour == 3) stride = 71;
+    else if (this->m_behaviour == 4) stride = 97;
+
+    // Ensure stride is coprime to totalTickers so all 100 slots are guaranteed unique
+    while (std::gcd(stride, totalTickers) != 1) {
+        ++stride;
+    }
+
+    m_watchlist.reserve(watchlistSize);
+    for (size_t k = 0; k < watchlistSize; ++k) {
+        m_watchlist.push_back((playerHash + k * stride) % totalTickers);
+    }
+}
+
+void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
+    if (this->m_behaviour != 2 && this->m_behaviour != 3 && this->m_behaviour != 4) return;
+    if (tickers.empty()) return;
+
+    if (m_watchlist.empty()) {
+        this->initWatchlist(tickers.size());
+    }
+
+    size_t maxHistory = (this->m_behaviour == 4) ? 32 : 16;
+
+    for (size_t idx : m_watchlist) {
+        if (idx >= tickers.size()) continue;
+        double currentPrice = static_cast<double>(tickers[idx].getPrice());
+        if (currentPrice <= 0.0) continue;
+
+        auto& history = m_localPriceHistory[tickers[idx].getName()];
+        history.push_back(currentPrice);
+        if (history.size() > maxHistory) {
+            history.erase(history.begin());
+        }
+    }
+}
+
 // Decision Making Engine
-// Replace Player::makeDecision in Player.cpp with this balanced version:
 void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay) {
-    if (tickers.empty() || this->m_capital <= 100.0) return;
+    if (tickers.empty()) return;
+
+    // Always record today's prices for the 100-ticker watchlist before any early returns
+    this->updateWatchlistHistory(tickers);
+
+    if (this->m_capital <= 100.0) return;
 
     std::random_device rd;
     std::default_random_engine re(rd());
@@ -173,7 +223,6 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     if (!this->m_portofolio.empty() && std::uniform_int_distribution<int>(0, 3)(re) == 0) {
         for (const auto& holding : this->m_portofolio) {
             if (holding.second > 2.0) {
-                // Sell between 10% and 35% of current long position
                 double sellQty = std::uniform_real_distribution<double>(1.0, holding.second * 0.35)(re);
                 this->addSellOrder(holding.first, sellQty, currentDay + 3);
                 return;
@@ -194,7 +243,6 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         double qty = spend / targetPrice;
 
         if (qty >= 1.0 && this->m_capital >= spend) {
-            // Only 5% chance (1 in 20) to short-sell, with a conservative position size
             if (std::uniform_int_distribution<int>(1, 20)(re) == 1) {
                 double safeShortQty = std::max(1.0, qty * 0.25);
                 this->addSellOrder(chosenTicker.getName(), safeShortQty, currentDay + 3);
@@ -205,23 +253,21 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 2: { // MOMENTUM TRADER (Chases recent price winners across a 15-ticker watchlist)
+    case 2: { // MOMENTUM TRADER (Chases recent price winners across fixed 100-ticker watchlist)
         if (this->m_capital <= 500.0) break;
 
-        size_t watchlistSize = std::min<size_t>(15, tickers.size());
-        size_t playerHash = std::hash<std::string>{}(this->m_name);
-
         std::string bestMomTicker = "";
-        double bestGainRatio = 1.005; // Look for stocks that rose at least +0.5%
+        double bestGainRatio = 1.005;
 
-        for (size_t k = 0; k < watchlistSize; ++k) {
-            const auto& ticker = tickers[(playerHash + k * 53) % tickers.size()];
+        for (size_t idx : m_watchlist) {
+            if (idx >= tickers.size()) continue;
+            const auto& ticker = tickers[idx];
             std::string tName = ticker.getName();
-            double currentPrice = ticker.getPrice();
+            double currentPrice = static_cast<double>(ticker.getPrice());
 
-            auto& history = m_localPriceHistory[tName];
-            history.push_back(currentPrice);
-            if (history.size() > 16) history.erase(history.begin());
+            auto histIt = m_localPriceHistory.find(tName);
+            if (histIt == m_localPriceHistory.end()) continue;
+            const auto& history = histIt->second;
 
             if (history.size() >= 3 && history.front() > 0.0) {
                 double gainRatio = currentPrice / history.front();
@@ -238,29 +284,26 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 3: { // VALUE INVESTOR (Buys undervalued dips below their Simple Moving Average)
+    case 3: { // VALUE INVESTOR (Buys dips below SMA across fixed 100-ticker watchlist)
         if (this->m_capital <= 200.0) break;
 
-        size_t watchlistSize = std::min<size_t>(15, tickers.size());
-        size_t playerHash = std::hash<std::string>{}(this->m_name);
-
         std::string bestValueTicker = "";
-        double deepestDiscount = 0.995; // Look for stocks trading below their recent SMA
+        double deepestDiscount = 0.995;
 
-        for (size_t k = 0; k < watchlistSize; ++k) {
-            const auto& ticker = tickers[(playerHash + k * 71) % tickers.size()];
+        for (size_t idx : m_watchlist) {
+            if (idx >= tickers.size()) continue;
+            const auto& ticker = tickers[idx];
             std::string tName = ticker.getName();
-            double currentPrice = ticker.getPrice();
+            double currentPrice = static_cast<double>(ticker.getPrice());
 
-            auto& history = m_localPriceHistory[tName];
-            history.push_back(currentPrice);
-            if (history.size() > 16) history.erase(history.begin());
+            auto histIt = m_localPriceHistory.find(tName);
+            if (histIt == m_localPriceHistory.end()) continue;
+            const auto& history = histIt->second;
 
             if (history.size() >= 5) {
                 std::vector<double> sma = TechnicalAnalyzer::calculateSMA(history, 5);
-                double currentSMA = sma.back();
-                if (currentSMA > 0.0) {
-                    double ratioToSMA = currentPrice / currentSMA;
+                if (!sma.empty() && sma.back() > 0.0) {
+                    double ratioToSMA = currentPrice / sma.back();
                     if (ratioToSMA < deepestDiscount) {
                         deepestDiscount = ratioToSMA;
                         bestValueTicker = tName;
@@ -269,42 +312,37 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             }
         }
 
-        // Fallback to cheapest stock in sample during the first 4 warmup days
-        if (bestValueTicker.empty()) {
-            std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
-            bestValueTicker = tickers[distTick(re)].getName();
+        // Warmup fallback stays inside the player's 100-ticker watchlist
+        if (bestValueTicker.empty() && !m_watchlist.empty()) {
+            std::uniform_int_distribution<size_t> distWatch(0, m_watchlist.size() - 1);
+            bestValueTicker = tickers[m_watchlist[distWatch(re)]].getName();
         }
 
-        double spend = this->m_capital / 3.0;
-        this->addBuyOrder(bestValueTicker, spend, currentDay + 5);
+        if (!bestValueTicker.empty()) {
+            double spend = this->m_capital / 3.0;
+            this->addBuyOrder(bestValueTicker, spend, currentDay + 5);
+        }
         break;
     }
-    case 4: { // RNN TRADER (Uses persistent RNNAnalyzer on a 15-ticker watchlist to Buy or Short-Sell)
-        size_t watchlistSize = std::min<size_t>(15, tickers.size());
+    case 4: { // RNN TRADER (Persistent RNNAnalyzer on fixed 100-ticker watchlist)
         std::string bestBuyTicker = "";
         double bestUpside = 1.002;
 
         std::string bestShortTicker = "";
-        double bestDownside = 0.995; // Require a stronger -0.5% signal before shorting
+        double bestDownside = 0.995;
         double shortTickerPrice = 0.0;
 
-        size_t playerHash = std::hash<std::string>{}(this->m_name);
-
-        for (size_t k = 0; k < watchlistSize; ++k) {
-            const auto& ticker = tickers[(playerHash + k * 97) % tickers.size()];
+        for (size_t idx : m_watchlist) {
+            if (idx >= tickers.size()) continue;
+            const auto& ticker = tickers[idx];
             std::string tName = ticker.getName();
             double currentPrice = static_cast<double>(ticker.getPrice());
             if (currentPrice <= 0.0) continue;
 
-            auto& history = m_localPriceHistory[tName];
-            history.push_back(currentPrice);
-            if (history.size() > 32) {
-                history.erase(history.begin());
-            }
+            auto histIt = m_localPriceHistory.find(tName);
+            if (histIt == m_localPriceHistory.end() || histIt->second.size() < 5) continue;
 
-            if (history.size() < 5) continue;
-
-            std::vector<double> forecast = m_rnnAnalyzer.predictTrajectory(history);
+            std::vector<double> forecast = m_rnnAnalyzer.predictTrajectory(histIt->second);
             if (forecast.empty()) continue;
 
             double predictedRatio = forecast.back() / currentPrice;

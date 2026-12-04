@@ -244,18 +244,6 @@ unsigned int Market::getDate() {
     return this->date;
 }
 
-struct {
-    bool operator() (Ticker a, Ticker b) const {
-        return (a.getCapitalization() > b.getCapitalization());
-    }
-} orderCapital;
-
-struct {
-    bool operator() (Ticker a, Ticker b) const {
-        return (a.getPrice() > b.getPrice());
-    }
-} orderPrice;
-
 double getStdDev(std::vector<double> in) {
     double n = 0., sumV = 0.;
     for (auto& val : in) {
@@ -272,32 +260,58 @@ double getStdDev(std::vector<double> in) {
 }
 
 void Market::updateIndeces() {
-    int perc = static_cast<int>(std::ceil(static_cast<double>(this->m_tickerV.size()) / 100.));
-    double sumPrices = 0.;
+    if (this->m_tickerV.empty()) return;
 
-    std::sort(this->m_tickerV.begin(), this->m_tickerV.end(), orderCapital);
-    for (int i = 0; i < perc; i++) {
-        sumPrices += this->m_tickerV.at(i).getPrice();
+    int perc = static_cast<int>(std::ceil(static_cast<double>(this->m_tickerV.size()) / 100.));
+    if (perc <= 0) perc = 1;
+    if (static_cast<size_t>(perc) > this->m_tickerV.size()) {
+        perc = static_cast<int>(this->m_tickerV.size());
+    }
+
+    // 1. Mean price of top 1% tickers by capitalization (without reordering m_tickerV)
+    std::vector<std::pair<long long, double>> capAndPrice;
+    capAndPrice.reserve(this->m_tickerV.size());
+    for (const auto& t : this->m_tickerV) {
+        capAndPrice.emplace_back(t.getCapitalization(), t.getPrice());
+    }
+    std::nth_element(capAndPrice.begin(), capAndPrice.begin() + perc, capAndPrice.end(),
+        [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    double sumPrices = 0.;
+    for (int i = 0; i < perc; ++i) {
+        sumPrices += capAndPrice[i].second;
     }
     this->m_percCap.push_back(sumPrices / static_cast<double>(perc));
 
-    std::sort(this->m_tickerV.begin(), this->m_tickerV.end(), orderPrice);
+    // 2. Mean price of top 1% tickers by price (without reordering m_tickerV)
+    std::vector<double> currentPrices;
+    currentPrices.reserve(this->m_tickerV.size());
+    for (const auto& t : this->m_tickerV) {
+        currentPrices.push_back(t.getPrice());
+    }
+    std::nth_element(currentPrices.begin(), currentPrices.begin() + perc, currentPrices.end(),
+        [](double a, double b) { return a > b; });
+
     sumPrices = 0.;
-    for (int i = 0; i < perc; i++) {
-        sumPrices += this->m_tickerV.at(i).getPrice();
+    for (int i = 0; i < perc; ++i) {
+        sumPrices += currentPrices[i];
     }
     this->m_percPrice.push_back(sumPrices / static_cast<double>(perc));
 
+    // 3. Volatility
     sumPrices = 0.;
-    for (auto& p : this->m_priceHistory) {
+    for (const auto& p : this->m_priceHistory) {
         sumPrices += getStdDev(p.second);
     }
-    this->m_volatility.push_back(sumPrices / static_cast<double>(this->m_priceHistory.size()));
+    if (!this->m_priceHistory.empty()) {
+        this->m_volatility.push_back(sumPrices / static_cast<double>(this->m_priceHistory.size()));
+    }
 
-    sumPrices = 0.;
+    // 4. Coherence
     std::vector<double> caps;
-    for (auto& t : this->m_tickerV) {
-        caps.push_back(t.getCapitalization());
+    caps.reserve(this->m_tickerV.size());
+    for (const auto& t : this->m_tickerV) {
+        caps.push_back(static_cast<double>(t.getCapitalization()));
     }
     this->m_coherence.push_back(getStdDev(caps));
 }
