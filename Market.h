@@ -25,6 +25,11 @@ private:
 	void fulfillOrders();
 	void recordMarket();
 	void updateIndeces();
+	std::unordered_map<std::string, size_t> m_tickerIndex;
+	std::vector<double> m_priceMean;
+	std::vector<double> m_priceM2;
+	size_t m_priceCount = 0;
+	void initFastLookups();
 
 public:
 	static unsigned int date;

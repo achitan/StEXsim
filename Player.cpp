@@ -3,10 +3,11 @@
 #include <random>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 
-// Constructors (Initializing m_rnnAnalyzer)
+// Constructors
 Player::Player(std::string n)
     : m_name(n), m_capital(0.0), m_behaviour(1), m_rnnAnalyzer(1, 8) {}
 
@@ -43,12 +44,17 @@ const std::map<std::string, double>& Player::getPortfolio() const {
 }
 
 void Player::addPortofolio(std::string t, double v) {
-    this->m_portofolio[t] += v;
+    double& shares = this->m_portofolio[t];
+    bool wasShort = (shares < 0.0);
+    shares += v;
+    bool isShort = (shares < 0.0);
+    if (!wasShort && isShort) ++m_shortCount;
+    else if (wasShort && !isShort) --m_shortCount;
 }
 
 void Player::addBuyOrder(std::string t, double c, unsigned int d) {
     this->m_buymap[t].first += c;
-    this->m_buymap[t].second = d;
+    this->m_buymap[t].second = static_cast<int>(d);
 }
 
 void Player::addSellOrder(const std::string& tickerName, double quantity, unsigned int targetDay) {
@@ -58,18 +64,18 @@ void Player::addSellOrder(const std::string& tickerName, double quantity, unsign
         sharesOwned = it->second;
     }
 
-    // Short-selling validation: if selling more shares than owned, require margin collateral
+    // Short-selling validation: require margin collateral when selling more than owned
     if (quantity > sharesOwned) {
         double shortShares = quantity - sharesOwned;
         double estimatedCollateralNeeded = shortShares * 10.0;
 
         if (m_capital < estimatedCollateralNeeded) {
-            return; // Insufficient margin collateral to open/expand short position
+            return;
         }
     }
 
     this->m_sellmap[tickerName].first += quantity;
-    this->m_sellmap[tickerName].second = targetDay;
+    this->m_sellmap[tickerName].second = static_cast<int>(targetDay);
 }
 
 void Player::deleteBuyOrder(std::string t) {
@@ -90,78 +96,91 @@ void Player::deleteSellOrder(std::string t) {
     }
 }
 
-std::map<std::string, std::pair<double, int>> Player::getBuyOrders() {
+const std::map<std::string, std::pair<double, int>>& Player::getBuyOrders() const {
     return this->m_buymap;
 }
 
-std::map<std::string, std::pair<double, int>> Player::getSellOrders() {
+const std::map<std::string, std::pair<double, int>>& Player::getSellOrders() const {
     return this->m_sellmap;
 }
 
 void Player::showOrders() {
     std::cout << "=====BUY ORDERS FOR " << this->m_name << "=====" << std::endl;
-    for (auto& ord : this->m_buymap) {
+    for (const auto& ord : this->m_buymap) {
         std::cout << ord.first << " for $" << ord.second.first << std::endl;
     }
     std::cout << "=====SELL ORDERS FOR " << this->m_name << "=====" << std::endl;
-    for (auto& ord : this->m_sellmap) {
+    for (const auto& ord : this->m_sellmap) {
         std::cout << ord.first << " for " << ord.second.first << " shares." << std::endl;
     }
 }
 
-double Player::calculateNetWorth(const std::vector<Ticker>& tickers) const {
+// Valuation, Margin Calls & Bankruptcy
+double Player::calculateNetWorth(const std::vector<Ticker>& tickers,
+    const std::unordered_map<std::string, size_t>* tickerIndex) const {
     double total = this->m_capital;
     for (const auto& holding : this->m_portofolio) {
-        auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
-            return t.getName() == holding.first;
-            });
-        if (it != tickers.end()) {
-            // If holding.second is negative (short position), this subtracts the liability
-            total += holding.second * it->getPrice();
+        if (holding.second == 0.0) continue;
+        if (tickerIndex) {
+            auto idxIt = tickerIndex->find(holding.first);
+            if (idxIt != tickerIndex->end()) {
+                total += holding.second * tickers[idxIt->second].getPrice();
+            }
+        }
+        else {
+            auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
+                return t.getName() == holding.first;
+                });
+            if (it != tickers.end()) {
+                total += holding.second * it->getPrice();
+            }
         }
     }
     return total;
 }
 
-void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay) {
-    double currentNetWorth = this->calculateNetWorth(tickers);
+void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
+    const std::unordered_map<std::string, size_t>* tickerIndex) {
+    if (m_shortCount <= 0) return;
 
-    // If Net Worth drops below zero, trigger margin call and force buy-to-cover orders
+    double currentNetWorth = this->calculateNetWorth(tickers, tickerIndex);
     if (currentNetWorth < 0.0) {
         for (const auto& holding : this->m_portofolio) {
-            std::string tickerName = holding.first;
-            double sharesHeld = holding.second;
-
-            if (sharesHeld < 0.0) {
-                double sharesToCover = std::abs(sharesHeld);
-                auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
-                    return t.getName() == tickerName;
-                    });
-
-                if (it != tickers.end()) {
-                    double marketPrice = it->getPrice();
-                    double totalCoverCost = sharesToCover * marketPrice;
-                    this->addBuyOrder(tickerName, totalCoverCost, currentDay);
+            if (holding.second < 0.0) {
+                double sharesToCover = std::abs(holding.second);
+                double marketPrice = 0.0;
+                if (tickerIndex) {
+                    auto idxIt = tickerIndex->find(holding.first);
+                    if (idxIt != tickerIndex->end()) marketPrice = tickers[idxIt->second].getPrice();
+                }
+                else {
+                    auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
+                        return t.getName() == holding.first;
+                        });
+                    if (it != tickers.end()) marketPrice = it->getPrice();
+                }
+                if (marketPrice > 0.0) {
+                    this->addBuyOrder(holding.first, sharesToCover * marketPrice, currentDay);
                 }
             }
         }
     }
 }
 
-void Player::handleBankruptcy(const std::vector<Ticker>& tickers) {
-    double currentNetWorth = this->calculateNetWorth(tickers);
+void Player::handleBankruptcy(const std::vector<Ticker>& tickers,
+    const std::unordered_map<std::string, size_t>* tickerIndex) {
+    if (this->m_capital >= 0.0) return;
 
-    // Absolute Bankruptcy: Both liquid cash and total net worth are negative
-    if (this->m_capital < 0.0 && currentNetWorth < 0.0) {
+    if (this->calculateNetWorth(tickers, tickerIndex) < 0.0) {
         for (auto& holding : this->m_portofolio) {
-            if (holding.second < 0.0) {
-                holding.second = 0.0; // Zeroize remaining open short liabilities
-            }
+            if (holding.second < 0.0) holding.second = 0.0;
         }
+        this->m_shortCount = 0;
         this->m_capital = 0.0;
     }
 }
 
+// Fixed 100-Ticker Watchlist & Ring Buffer
 void Player::initWatchlist(size_t totalTickers) {
     if (totalTickers == 0 || !m_watchlist.empty()) return;
 
@@ -173,7 +192,6 @@ void Player::initWatchlist(size_t totalTickers) {
     else if (this->m_behaviour == 3) stride = 71;
     else if (this->m_behaviour == 4) stride = 97;
 
-    // Ensure stride is coprime to totalTickers so all 100 slots are guaranteed unique
     while (std::gcd(stride, totalTickers) != 1) {
         ++stride;
     }
@@ -182,44 +200,40 @@ void Player::initWatchlist(size_t totalTickers) {
     for (size_t k = 0; k < watchlistSize; ++k) {
         m_watchlist.push_back((playerHash + k * stride) % totalTickers);
     }
+
+    m_ringCap = (this->m_behaviour == 4) ? 32 : 16;
+    m_historyRing.assign(watchlistSize * m_ringCap, 0.0);
+    m_ringHead = 0;
+    m_ringCount = 0;
 }
 
 void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
-    if (this->m_behaviour != 2 && this->m_behaviour != 3 && this->m_behaviour != 4) return;
-    if (tickers.empty()) return;
+    if (this->m_behaviour < 2 || this->m_behaviour > 4 || tickers.empty()) return;
 
     if (m_watchlist.empty()) {
         this->initWatchlist(tickers.size());
     }
 
-    size_t maxHistory = (this->m_behaviour == 4) ? 32 : 16;
-
-    for (size_t idx : m_watchlist) {
-        if (idx >= tickers.size()) continue;
-        double currentPrice = static_cast<double>(tickers[idx].getPrice());
-        if (currentPrice <= 0.0) continue;
-
-        auto& history = m_localPriceHistory[tickers[idx].getName()];
-        history.push_back(currentPrice);
-        if (history.size() > maxHistory) {
-            history.erase(history.begin());
-        }
+    const size_t wSize = m_watchlist.size();
+    for (size_t w = 0; w < wSize; ++w) {
+        double price = static_cast<double>(tickers[m_watchlist[w]].getPrice());
+        m_historyRing[w * m_ringCap + m_ringHead] = (price > 0.0) ? price : 0.01;
     }
+
+    if (++m_ringHead == m_ringCap) m_ringHead = 0;
+    if (m_ringCount < m_ringCap) ++m_ringCount;
 }
 
 // Decision Making Engine
 void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay) {
     if (tickers.empty()) return;
 
-    // Always record today's prices for the 100-ticker watchlist before any early returns
     this->updateWatchlistHistory(tickers);
-
     if (this->m_capital <= 100.0) return;
 
-    std::random_device rd;
-    std::default_random_engine re(rd());
+    thread_local std::mt19937 re(std::random_device{}());
 
-    // 1. LIQUIDITY INJECTION / PROFIT TAKING: 25% chance to sell a portion of existing positive holdings
+    // 1. Liquidity injection / profit taking (25% chance)
     if (!this->m_portofolio.empty() && std::uniform_int_distribution<int>(0, 3)(re) == 0) {
         for (const auto& holding : this->m_portofolio) {
             if (holding.second > 2.0) {
@@ -230,22 +244,23 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
     }
 
+    const size_t newestPos = (m_ringCap > 0) ? ((m_ringHead + m_ringCap - 1) % m_ringCap) : 0;
+    const size_t oldestPos = (m_ringCount == m_ringCap) ? m_ringHead : 0;
+
     // 2. Behavioral Typology Strategies
     switch (this->m_behaviour) {
-    case 1: { // NOISE / RETAIL TRADER (Mostly buys, rare 5% impulse short)
+    case 1: { // NOISE / RETAIL TRADER
         std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
         std::uniform_real_distribution<double> distCap(50.0, this->m_capital / 5.0);
 
         const auto& chosenTicker = tickers[distTick(re)];
         double spend = distCap(re);
-
-        double targetPrice = chosenTicker.getPrice() * (1.0 + (std::uniform_real_distribution<double>(-0.05, 0.05)(re)));
+        double targetPrice = chosenTicker.getPrice() * (1.0 + std::uniform_real_distribution<double>(-0.05, 0.05)(re));
         double qty = spend / targetPrice;
 
         if (qty >= 1.0 && this->m_capital >= spend) {
             if (std::uniform_int_distribution<int>(1, 20)(re) == 1) {
-                double safeShortQty = std::max(1.0, qty * 0.25);
-                this->addSellOrder(chosenTicker.getName(), safeShortQty, currentDay + 3);
+                this->addSellOrder(chosenTicker.getName(), std::max(1.0, qty * 0.25), currentDay + 3);
             }
             else {
                 this->addBuyOrder(chosenTicker.getName(), spend, currentDay + 3);
@@ -253,141 +268,123 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 2: { // MOMENTUM TRADER (Chases recent price winners across fixed 100-ticker watchlist)
-        if (this->m_capital <= 500.0) break;
+    case 2: { // MOMENTUM TRADER
+        if (this->m_capital <= 500.0 || m_ringCount < 3) break;
 
-        std::string bestMomTicker = "";
+        size_t bestIdx = SIZE_MAX;
         double bestGainRatio = 1.005;
+        const size_t wSize = m_watchlist.size();
 
-        for (size_t idx : m_watchlist) {
-            if (idx >= tickers.size()) continue;
-            const auto& ticker = tickers[idx];
-            std::string tName = ticker.getName();
-            double currentPrice = static_cast<double>(ticker.getPrice());
-
-            auto histIt = m_localPriceHistory.find(tName);
-            if (histIt == m_localPriceHistory.end()) continue;
-            const auto& history = histIt->second;
-
-            if (history.size() >= 3 && history.front() > 0.0) {
-                double gainRatio = currentPrice / history.front();
+        for (size_t w = 0; w < wSize; ++w) {
+            const double* slot = &m_historyRing[w * m_ringCap];
+            double oldestPrice = slot[oldestPos];
+            double currentPrice = slot[newestPos];
+            if (oldestPrice > 0.0) {
+                double gainRatio = currentPrice / oldestPrice;
                 if (gainRatio > bestGainRatio) {
                     bestGainRatio = gainRatio;
-                    bestMomTicker = tName;
+                    bestIdx = m_watchlist[w];
                 }
             }
         }
 
-        if (!bestMomTicker.empty()) {
-            double spend = this->m_capital / 4.0;
-            this->addBuyOrder(bestMomTicker, spend, currentDay + 2);
+        if (bestIdx != SIZE_MAX) {
+            this->addBuyOrder(tickers[bestIdx].getName(), this->m_capital / 4.0, currentDay + 2);
         }
         break;
     }
-    case 3: { // VALUE INVESTOR (Buys dips below SMA across fixed 100-ticker watchlist)
+    case 3: { // VALUE INVESTOR
         if (this->m_capital <= 200.0) break;
 
-        std::string bestValueTicker = "";
+        size_t bestIdx = SIZE_MAX;
         double deepestDiscount = 0.995;
 
-        for (size_t idx : m_watchlist) {
-            if (idx >= tickers.size()) continue;
-            const auto& ticker = tickers[idx];
-            std::string tName = ticker.getName();
-            double currentPrice = static_cast<double>(ticker.getPrice());
+        if (m_ringCount >= 5) {
+            size_t p0 = newestPos;
+            size_t p1 = (p0 == 0) ? (m_ringCap - 1) : (p0 - 1);
+            size_t p2 = (p1 == 0) ? (m_ringCap - 1) : (p1 - 1);
+            size_t p3 = (p2 == 0) ? (m_ringCap - 1) : (p2 - 1);
+            size_t p4 = (p3 == 0) ? (m_ringCap - 1) : (p3 - 1);
 
-            auto histIt = m_localPriceHistory.find(tName);
-            if (histIt == m_localPriceHistory.end()) continue;
-            const auto& history = histIt->second;
-
-            if (history.size() >= 5) {
-                std::vector<double> sma = TechnicalAnalyzer::calculateSMA(history, 5);
-                if (!sma.empty() && sma.back() > 0.0) {
-                    double ratioToSMA = currentPrice / sma.back();
+            const size_t wSize = m_watchlist.size();
+            for (size_t w = 0; w < wSize; ++w) {
+                const double* slot = &m_historyRing[w * m_ringCap];
+                double currentPrice = slot[p0];
+                double sma5 = (slot[p0] + slot[p1] + slot[p2] + slot[p3] + slot[p4]) * 0.2;
+                if (sma5 > 0.0) {
+                    double ratioToSMA = currentPrice / sma5;
                     if (ratioToSMA < deepestDiscount) {
                         deepestDiscount = ratioToSMA;
-                        bestValueTicker = tName;
+                        bestIdx = m_watchlist[w];
                     }
                 }
             }
         }
 
-        // Warmup fallback stays inside the player's 100-ticker watchlist
-        if (bestValueTicker.empty() && !m_watchlist.empty()) {
+        if (bestIdx == SIZE_MAX && !m_watchlist.empty()) {
             std::uniform_int_distribution<size_t> distWatch(0, m_watchlist.size() - 1);
-            bestValueTicker = tickers[m_watchlist[distWatch(re)]].getName();
+            bestIdx = m_watchlist[distWatch(re)];
         }
 
-        if (!bestValueTicker.empty()) {
-            double spend = this->m_capital / 3.0;
-            this->addBuyOrder(bestValueTicker, spend, currentDay + 5);
+        if (bestIdx != SIZE_MAX) {
+            this->addBuyOrder(tickers[bestIdx].getName(), this->m_capital / 3.0, currentDay + 5);
         }
         break;
     }
-    case 4: { // RNN TRADER (Persistent RNNAnalyzer on fixed 100-ticker watchlist)
-        std::string bestBuyTicker = "";
-        double bestUpside = 1.002;
+    case 4: { // RNN TRADER
+        if (m_ringCount < 5) break;
 
-        std::string bestShortTicker = "";
+        size_t bestBuyIdx = SIZE_MAX;
+        double bestUpside = 1.002;
+        size_t bestShortIdx = SIZE_MAX;
         double bestDownside = 0.995;
         double shortTickerPrice = 0.0;
 
-        for (size_t idx : m_watchlist) {
-            if (idx >= tickers.size()) continue;
-            const auto& ticker = tickers[idx];
-            std::string tName = ticker.getName();
-            double currentPrice = static_cast<double>(ticker.getPrice());
+        const size_t wSize = m_watchlist.size();
+        for (size_t w = 0; w < wSize; ++w) {
+            const double* slot = &m_historyRing[w * m_ringCap];
+            double currentPrice = slot[newestPos];
             if (currentPrice <= 0.0) continue;
 
-            auto histIt = m_localPriceHistory.find(tName);
-            if (histIt == m_localPriceHistory.end() || histIt->second.size() < 5) continue;
+            double predictedPrice = m_rnnAnalyzer.predictLastRing(slot, m_ringCap, oldestPos, m_ringCount);
+            double predictedRatio = predictedPrice / currentPrice;
 
-            std::vector<double> forecast = m_rnnAnalyzer.predictTrajectory(histIt->second);
-            if (forecast.empty()) continue;
-
-            double predictedRatio = forecast.back() / currentPrice;
             if (predictedRatio > bestUpside) {
                 bestUpside = predictedRatio;
-                bestBuyTicker = tName;
+                bestBuyIdx = m_watchlist[w];
             }
             if (predictedRatio < bestDownside) {
                 bestDownside = predictedRatio;
-                bestShortTicker = tName;
+                bestShortIdx = m_watchlist[w];
                 shortTickerPrice = currentPrice;
             }
         }
 
-        if (!bestBuyTicker.empty() && (bestUpside - 1.0) >= (1.0 - bestDownside) && this->m_capital > 200.0) {
-            double spend = this->m_capital / 4.0;
-            this->addBuyOrder(bestBuyTicker, spend, currentDay + 3);
+        if (bestBuyIdx != SIZE_MAX && (bestUpside - 1.0) >= (1.0 - bestDownside) && this->m_capital > 200.0) {
+            this->addBuyOrder(tickers[bestBuyIdx].getName(), this->m_capital / 4.0, currentDay + 3);
         }
-        else if (!bestShortTicker.empty() && shortTickerPrice > 0.0 && this->m_capital > 1000.0) {
+        else if (bestShortIdx != SIZE_MAX && shortTickerPrice > 0.0 && this->m_capital > 1000.0) {
             double shortQty = (this->m_capital / 12.0) / shortTickerPrice;
             if (shortQty >= 1.0) {
-                this->addSellOrder(bestShortTicker, shortQty, currentDay + 3);
+                this->addSellOrder(tickers[bestShortIdx].getName(), shortQty, currentDay + 3);
             }
         }
         break;
     }
-    case 5: { // INVESTMENT BANK: Massive capital, heavy weight, executes block orders
+    case 5: { // INVESTMENT BANK
         if (this->m_capital < 1000000.0) break;
 
         std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
         const auto& chosenTicker = tickers[distTick(re)];
-
-        std::uniform_real_distribution<double> distBlockAlloc(0.10, 0.25);
-        double heavySpend = this->m_capital * distBlockAlloc(re);
-
-        double targetPrice = static_cast<double>(chosenTicker.getPrice());
-        double heavyQty = heavySpend / targetPrice;
+        double heavySpend = this->m_capital * std::uniform_real_distribution<double>(0.10, 0.25)(re);
+        double heavyQty = heavySpend / static_cast<double>(chosenTicker.getPrice());
 
         if (heavyQty >= 1.0 && this->m_capital >= heavySpend) {
             this->addBuyOrder(chosenTicker.getName(), heavySpend, currentDay + 1);
         }
         break;
     }
-    default: {
+    default:
         break;
-    }
     }
 }

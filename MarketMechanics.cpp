@@ -1,10 +1,12 @@
 #include "MarketMechanics.h"
-#include <iostream>
 #include <algorithm>
 
-MarketMechanics::MarketMechanics(long long marketPace) {
-    this->m_marketPace = marketPace;
-    this->m_nextOrderId = 1;
+MarketMechanics::MarketMechanics(long long marketPace)
+    : m_marketPace(marketPace), m_nextOrderId(1) {}
+
+void MarketMechanics::initBooks(size_t numTickers) {
+    m_bidBooks.assign(numTickers, {});
+    m_askBooks.assign(numTickers, {});
 }
 
 void MarketMechanics::setMarketPace(long long pace) {
@@ -15,79 +17,58 @@ long long MarketMechanics::getMarketPace() const {
     return this->m_marketPace;
 }
 
-void MarketMechanics::addOrder(const std::string& ticker, double price, long long quantity, bool isBuy, const std::string& playerName) {
-    std::lock_guard<std::mutex> lock(m_orderBookMutex); // Thread-safe order book push
-    Order ord{ m_nextOrderId++, playerName, price, quantity, isBuy };
-    if (isBuy) {
-        m_bidBooks[ticker].push(ord);
-    }
-    else {
-        m_askBooks[ticker].push(ord);
-    }
+void MarketMechanics::addOrder(size_t tickerIdx, double price, long long quantity, bool isBuy, size_t playerIdx) {
+    if (tickerIdx >= m_bidBooks.size() || quantity <= 0) return;
+    Order ord{ m_nextOrderId++, playerIdx, price, quantity, isBuy };
+    if (isBuy) m_bidBooks[tickerIdx].push(ord);
+    else m_askBooks[tickerIdx].push(ord);
 }
 
 void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Player>& players) {
     long long processedTransactions = 0;
+    const size_t numTickers = std::min(tickers.size(), m_bidBooks.size());
 
-    // Helper lambda to find players easily by name
-    auto findPlayer = [&](const std::string& name) -> Player* {
-        for (auto& p : players) {
-            if (p.getName() == name) {
-                return &p;
-            }
-        }
-        return nullptr;
-        };
+    for (size_t tIdx = 0; tIdx < numTickers; ++tIdx) {
+        auto& bids = m_bidBooks[tIdx];
+        auto& asks = m_askBooks[tIdx];
+        if (bids.empty() || asks.empty()) continue;
 
-    for (auto& ticker : tickers) {
-        std::string tName = ticker.getName();
+        auto& ticker = tickers[tIdx];
+        const std::string& tName = ticker.getName();
 
-        while (processedTransactions < m_marketPace &&
-            !m_bidBooks[tName].empty() &&
-            !m_askBooks[tName].empty()) {
-
-            Order bestBid = m_bidBooks[tName].top();
-            Order bestAsk = m_askBooks[tName].top();
+        while (processedTransactions < m_marketPace && !bids.empty() && !asks.empty()) {
+            Order bestBid = bids.top();
+            Order bestAsk = asks.top();
 
             if (bestBid.price >= bestAsk.price) {
-                m_bidBooks[tName].pop();
-                m_askBooks[tName].pop();
+                bids.pop();
+                asks.pop();
 
                 long long tradeQty = std::min(bestBid.quantity, bestAsk.quantity);
-                float executionPrice = bestAsk.price;
+                double executionPrice = bestAsk.price;
 
-                // 1. Update Ticker Price & Volume
                 ticker.emitVolume(tradeQty, executionPrice);
                 ticker.setPrice(executionPrice);
 
-                // 2. Locate Buyer and Seller
-                Player* buyer = findPlayer(bestBid.playerName);
-                Player* seller = findPlayer(bestAsk.playerName);
+                double totalCost = static_cast<double>(tradeQty) * executionPrice;
 
-                double totalCost = tradeQty * executionPrice;
+                Player& buyer = players[bestBid.playerIdx];
+                buyer.setCapital(buyer.getCapital() - totalCost);
+                buyer.addPortofolio(tName, static_cast<double>(tradeQty));
 
-                // 3. Settlement for Buyer
-                if (buyer) {
-                    buyer->setCapital(buyer->getCapital() - totalCost);
-                    buyer->addPortofolio(tName, static_cast<double>(tradeQty));
-                }
-
-                // 4. Settlement for Seller (Handles short-selling automatically if portfolio goes negative)
-                if (seller) {
-                    seller->setCapital(seller->getCapital() + totalCost);
-                    seller->addPortofolio(tName, -static_cast<double>(tradeQty));
-                }
+                Player& seller = players[bestAsk.playerIdx];
+                seller.setCapital(seller.getCapital() + totalCost);
+                seller.addPortofolio(tName, -static_cast<double>(tradeQty));
 
                 processedTransactions++;
 
-                // Handle partial fills
                 if (bestBid.quantity > tradeQty) {
                     bestBid.quantity -= tradeQty;
-                    m_bidBooks[tName].push(bestBid);
+                    bids.push(bestBid);
                 }
                 if (bestAsk.quantity > tradeQty) {
                     bestAsk.quantity -= tradeQty;
-                    m_askBooks[tName].push(bestAsk);
+                    asks.push(bestAsk);
                 }
             }
             else {
@@ -95,8 +76,6 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
             }
         }
 
-        if (processedTransactions >= m_marketPace) {
-            break;
-        }
+        if (processedTransactions >= m_marketPace) break;
     }
 }

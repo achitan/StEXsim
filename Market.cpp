@@ -6,6 +6,7 @@ Market::Market(long long n, long m) : m_mechanics(500) {
     this->m_tickerV.clear();
     this->createTickers(n);
     this->createPlayers(m);
+    this->initFastLookups();
     this->recordMarket();
     this->updateIndeces();
 }
@@ -15,6 +16,7 @@ Market::Market(std::vector<Ticker> ts, std::vector<Player> ps) : m_mechanics(500
     this->m_tickerV.clear();
     this->m_playerV = ps;
     this->m_tickerV = ts;
+    this->initFastLookups();
     this->recordMarket();
     this->updateIndeces();
 }
@@ -23,6 +25,7 @@ Market::Market(std::vector<Ticker> ts) : m_mechanics(500) {
     this->m_tickerV.clear();
     this->m_playerV.clear();
     this->m_tickerV = ts;
+    this->initFastLookups();
 }
 
 void Market::createTickers(long long n) {
@@ -122,8 +125,8 @@ void Market::createPlayers(long m) {
 void Market::updateMarket() {
     // 1. Check margin calls and handle absolute bankruptcy for all players
     for (auto& player : this->m_playerV) {
-        player.checkAndHandleMarginCall(this->m_tickerV, date);
-        player.handleBankruptcy(this->m_tickerV);
+        player.checkAndHandleMarginCall(this->m_tickerV, date, &this->m_tickerIndex);
+        player.handleBankruptcy(this->m_tickerV, &this->m_tickerIndex);
     }
 
     // 2. Process daily random market shock events
@@ -140,18 +143,19 @@ void Market::updateMarket() {
 
 void Market::fulfillOrders() {
     for (auto& p : this->m_playerV) {
-        for (auto& o : p.getBuyOrders()) {
+        auto buyOrders = p.getBuyOrders(); // Local mutable copy
+        for (auto& o : buyOrders) {
             for (auto& t : this->m_tickerV) {
                 if (t.getName().compare(o.first) == 0) {
-                    long long STB = static_cast<long long>(std::floor(static_cast<double>(o.second.first) / t.getPrice()));
-                    bool buyingMaxStock = (STB >= (t.getVolume() / 5)) ? true : false;
+                    long long STB = static_cast<long long>(std::floor(o.second.first / t.getPrice()));
+                    bool buyingMaxStock = (STB >= (t.getVolume() / 5));
                     if (buyingMaxStock) {
                         STB = t.getVolume() / 3;
-                        p.setCapital(p.getCapital() + (o.second.first - static_cast<long long>(STB * t.getPrice())));
-                        o.second.first = static_cast<long long>(STB * t.getPrice());
+                        p.setCapital(p.getCapital() + (o.second.first - static_cast<double>(STB) * t.getPrice()));
+                        o.second.first = static_cast<double>(STB) * t.getPrice();
                     }
-                    p.addPortofolio(o.first, STB);
-                    long long diff = o.second.first - static_cast<long long>(STB * t.getPrice());
+                    p.addPortofolio(o.first, static_cast<double>(STB));
+                    double diff = o.second.first - static_cast<double>(STB) * t.getPrice();
                     p.setCapital(p.getCapital() + diff);
                     p.deleteBuyOrder(o.first);
                     t.setPrice((static_cast<double>(t.getCapitalization()) + static_cast<double>(STB) * t.getPrice()) / static_cast<double>(t.getVolume()));
@@ -163,80 +167,96 @@ void Market::fulfillOrders() {
 
 void Market::placeOrders() {
     unsigned int numThreads = std::thread::hardware_concurrency();
-    if (numThreads == 0) numThreads = 4; // Fallback if hardware concurrency can't be detected
+    if (numThreads == 0) numThreads = 4;
 
     size_t totalPlayers = m_playerV.size();
     size_t chunkSz = (totalPlayers + numThreads - 1) / numThreads;
 
-    std::vector<std::jthread> threads;
-    threads.reserve(numThreads);
+    struct PendingOrder {
+        size_t tickerIdx;
+        double price;
+        long long qty;
+        bool isBuy;
+        size_t playerIdx;
+    };
 
-    for (unsigned int i = 0; i < numThreads; ++i) {
-        size_t startIdx = i * chunkSz;
-        size_t endIdx = std::min(startIdx + chunkSz, totalPlayers);
+    std::vector<std::vector<PendingOrder>> threadOrders(numThreads);
 
-        if (startIdx >= endIdx) break;
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(numThreads);
 
-        // Launch worker threads to process chunks of players in parallel
-        threads.emplace_back([this, startIdx, endIdx]() {
-            std::random_device rd;
-            std::default_random_engine re(rd() + startIdx); // Unique seed per thread
-            std::uniform_real_distribution<double> priceVariance(-0.03, 0.03);
+        for (unsigned int i = 0; i < numThreads; ++i) {
+            size_t startIdx = i * chunkSz;
+            size_t endIdx = std::min(startIdx + chunkSz, totalPlayers);
+            if (startIdx >= endIdx) break;
 
-            for (size_t j = startIdx; j < endIdx; ++j) {
-                auto& p = m_playerV[j];
-                p.makeDecision(this->m_tickerV, date);
+            threads.emplace_back([this, startIdx, endIdx, &localOrders = threadOrders[i]]() {
+                thread_local std::mt19937 re(std::random_device{}());
+                std::uniform_real_distribution<double> priceVariance(-0.03, 0.03);
+                localOrders.reserve(endIdx - startIdx);
 
-                auto buyOrders = p.getBuyOrders();
-                for (const auto& ord : buyOrders) {
-                    std::string tickerName = ord.first;
-                    double spendAmount = ord.second.first;
+                for (size_t j = startIdx; j < endIdx; ++j) {
+                    auto& p = m_playerV[j];
+                    p.makeDecision(this->m_tickerV, date);
 
-                    auto it = std::find_if(m_tickerV.begin(), m_tickerV.end(), [&](const Ticker& t) {
-                        return t.getName() == tickerName;
-                        });
-
-                    if (it != m_tickerV.end() && it->getPrice() > 0.0) {
-                        double basePrice = it->getPrice();
-                        double targetPrice = basePrice * (1.0 + priceVariance(re));
-                        double quantity = spendAmount / targetPrice;
-
-                        if (quantity > 0.0) {
-                            this->m_mechanics.addOrder(tickerName, targetPrice, quantity, true, p.getName());
+                    const auto& buyOrders = p.getBuyOrders();
+                    for (const auto& ord : buyOrders) {
+                        auto idxIt = m_tickerIndex.find(ord.first);
+                        if (idxIt != m_tickerIndex.end()) {
+                            double basePrice = m_tickerV[idxIt->second].getPrice();
+                            if (basePrice > 0.0) {
+                                double targetPrice = basePrice * (1.0 + priceVariance(re));
+                                double quantity = ord.second.first / targetPrice;
+                                if (quantity >= 1.0) {
+                                    localOrders.push_back({ idxIt->second, targetPrice,
+                                                            static_cast<long long>(quantity), true, j });
+                                }
+                            }
                         }
                     }
-                }
 
-                auto sellOrders = p.getSellOrders();
-                for (const auto& ord : sellOrders) {
-                    std::string tickerName = ord.first;
-                    double sharesToSell = ord.second.first;
-
-                    auto it = std::find_if(m_tickerV.begin(), m_tickerV.end(), [&](const Ticker& t) {
-                        return t.getName() == tickerName;
-                        });
-
-                    if (it != m_tickerV.end()) {
-                        double basePrice = it->getPrice();
-                        double targetPrice = basePrice * (1.0 + priceVariance(re));
-
-                        if (sharesToSell > 0.0) {
-                            this->m_mechanics.addOrder(tickerName, targetPrice, sharesToSell, false, p.getName());
+                    const auto& sellOrders = p.getSellOrders();
+                    for (const auto& ord : sellOrders) {
+                        auto idxIt = m_tickerIndex.find(ord.first);
+                        if (idxIt != m_tickerIndex.end()) {
+                            double basePrice = m_tickerV[idxIt->second].getPrice();
+                            double targetPrice = basePrice * (1.0 + priceVariance(re));
+                            if (ord.second.first >= 1.0) {
+                                localOrders.push_back({ idxIt->second, targetPrice,
+                                                        static_cast<long long>(ord.second.first), false, j });
+                            }
                         }
                     }
-                }
 
-                p.deleteBuyOrder("*");
-                p.deleteSellOrder("*");
-            }
-            });
+                    p.deleteBuyOrder("*");
+                    p.deleteSellOrder("*");
+                }
+                });
+        }
+    } // All worker threads join here
+
+    // Single-threaded lock-free merge into order books
+    for (const auto& batch : threadOrders) {
+        for (const auto& o : batch) {
+            this->m_mechanics.addOrder(o.tickerIdx, o.price, o.qty, o.isBuy, o.playerIdx);
+        }
     }
-    // std::jthread automatically joins all threads here when going out of scope
 }
 
 void Market::recordMarket() {
-    for (auto& t : this->m_tickerV) {
-        this->m_priceHistory[t.getName()].push_back(t.getPrice());
+    ++m_priceCount;
+    const double invN = 1.0 / static_cast<double>(m_priceCount);
+
+    for (size_t i = 0; i < this->m_tickerV.size(); ++i) {
+        double price = this->m_tickerV[i].getPrice();
+        this->m_priceHistory[this->m_tickerV[i].getName()].push_back(price);
+
+        // Incremental Welford update for O(1) daily volatility
+        double delta = price - m_priceMean[i];
+        m_priceMean[i] += delta * invN;
+        double delta2 = price - m_priceMean[i];
+        m_priceM2[i] += delta * delta2;
     }
 }
 
@@ -298,13 +318,14 @@ void Market::updateIndeces() {
     }
     this->m_percPrice.push_back(sumPrices / static_cast<double>(perc));
 
-    // 3. Volatility
-    sumPrices = 0.;
-    for (const auto& p : this->m_priceHistory) {
-        sumPrices += getStdDev(p.second);
-    }
-    if (!this->m_priceHistory.empty()) {
-        this->m_volatility.push_back(sumPrices / static_cast<double>(this->m_priceHistory.size()));
+    // 3. Volatility (O(N) using Welford accumulators instead of O(N * D))
+    double sumStdDev = 0.0;
+    if (m_priceCount > 0 && !m_tickerV.empty()) {
+        const double invN = 1.0 / static_cast<double>(m_priceCount);
+        for (size_t i = 0; i < m_tickerV.size(); ++i) {
+            sumStdDev += std::sqrt(m_priceM2[i] * invN);
+        }
+        this->m_volatility.push_back(sumStdDev / static_cast<double>(m_tickerV.size()));
     }
 
     // 4. Coherence
@@ -346,4 +367,16 @@ void Market::readMarket(Player p) {
 
 std::vector<double> Market::getTickerPriceHisto(std::string t) {
     return this->m_priceHistory[t];
+}
+
+void Market::initFastLookups() {
+    m_tickerIndex.clear();
+    m_tickerIndex.reserve(m_tickerV.size());
+    for (size_t i = 0; i < m_tickerV.size(); ++i) {
+        m_tickerIndex[m_tickerV[i].getName()] = i;
+    }
+    m_mechanics.initBooks(m_tickerV.size());
+    m_priceMean.assign(m_tickerV.size(), 0.0);
+    m_priceM2.assign(m_tickerV.size(), 0.0);
+    m_priceCount = 0;
 }
