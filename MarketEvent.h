@@ -10,13 +10,14 @@
 class MarketEvent {
 private:
     static std::unordered_map<std::string, unsigned int> m_lastEventDay;
-
     static std::map<unsigned int, std::vector<std::pair<std::string, double>>> m_dailyEvents;
 
 public:
     static void processEvents(std::vector<Ticker>& tickers, unsigned int currentDay);
 
     static const std::map<unsigned int, std::vector<std::pair<std::string, double>>>& getMarketEvents();
+
+    static void resetCooldowns();
 };
 
 #endif // MARKET_EVENT_H

@@ -233,7 +233,7 @@ void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
 
     const size_t wSize = m_watchlist.size();
     for (size_t w = 0; w < wSize; ++w) {
-        double price = static_cast<double>(tickers[m_watchlist[w]].getPrice());
+        double price = tickers[m_watchlist[w]].getPrice();
         m_historyRing[w * m_ringCap + m_ringHead] = (price > 0.0) ? price : 0.01;
     }
 
@@ -250,12 +250,12 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     // Do not place speculative trades on days when a margin call already queued forced orders
     if (!this->m_buymap.empty() || !this->m_sellmap.empty()) return;
 
-    if (this->m_capital <= 100.0) return;
-
     thread_local std::mt19937 re(std::random_device{}());
 
-    // 1. Liquidity injection / profit taking (25% chance)
-    if (!this->m_portofolio.empty() && std::uniform_int_distribution<int>(0, 3)(re) == 0) {
+    // 1. Random liquidity injection / profit taking (25% chance) for non-fundamental typologies
+    // Value (3) and Investment Banks (5) sell purposefully when holdings exceed intrinsicValue.
+    if (this->m_behaviour != 3 && this->m_behaviour != 5 &&
+        !this->m_portofolio.empty() && std::uniform_int_distribution<int>(0, 3)(re) == 0) {
         for (const auto& holding : this->m_portofolio) {
             if (holding.second > 2.0) {
                 double sellQty = std::uniform_real_distribution<double>(1.0, holding.second * 0.35)(re);
@@ -271,6 +271,8 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     // 2. Behavioral Typology Strategies
     switch (this->m_behaviour) {
     case 1: { // NOISE / RETAIL TRADER
+        if (this->m_capital <= 100.0) break;
+
         std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
         std::uniform_real_distribution<double> distCap(50.0, this->m_capital / 5.0);
 
@@ -314,46 +316,59 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 3: { // VALUE INVESTOR
-        if (this->m_capital <= 200.0) break;
+    case 3: { // VALUE INVESTOR (Fundamental intrinsicValue anchor)
+        const size_t wSize = m_watchlist.size();
 
-        size_t bestIdx = SIZE_MAX;
-        double deepestDiscount = 0.995;
+        // Step A: Trim or exit watched holdings trading above intrinsic value (supplies asks into bubbles)
+        if (!this->m_portofolio.empty()) {
+            size_t bestSellIdx = SIZE_MAX;
+            double highestValuation = 1.12; // Require at least +12% premium over intrinsic value
+            double ownedToSell = 0.0;
 
-        if (m_ringCount >= 5) {
-            size_t p0 = newestPos;
-            size_t p1 = (p0 == 0) ? (m_ringCap - 1) : (p0 - 1);
-            size_t p2 = (p1 == 0) ? (m_ringCap - 1) : (p1 - 1);
-            size_t p3 = (p2 == 0) ? (m_ringCap - 1) : (p2 - 1);
-            size_t p4 = (p3 == 0) ? (m_ringCap - 1) : (p3 - 1);
-
-            const size_t wSize = m_watchlist.size();
             for (size_t w = 0; w < wSize; ++w) {
-                const double* slot = &m_historyRing[w * m_ringCap];
-                double currentPrice = slot[p0];
-                double sma5 = (slot[p0] + slot[p1] + slot[p2] + slot[p3] + slot[p4]) * 0.2;
-                if (sma5 > 0.0) {
-                    double ratioToSMA = currentPrice / sma5;
-                    if (ratioToSMA < deepestDiscount) {
-                        deepestDiscount = ratioToSMA;
-                        bestIdx = m_watchlist[w];
+                size_t tIdx = m_watchlist[w];
+                double valRatio = tickers[tIdx].getValuationRatio();
+                if (valRatio > highestValuation) {
+                    double shares = this->getShares(tickers[tIdx].getName());
+                    if (shares >= 2.0) {
+                        highestValuation = valRatio;
+                        bestSellIdx = tIdx;
+                        ownedToSell = shares;
                     }
                 }
             }
+
+            if (bestSellIdx != SIZE_MAX) {
+                double sellFraction = (highestValuation > 1.35) ? 0.80 : 0.40;
+                double sellQty = std::max(1.0, ownedToSell * sellFraction);
+                this->addSellOrder(tickers[bestSellIdx].getName(), sellQty, currentDay + 3);
+                break;
+            }
         }
 
-        if (bestIdx == SIZE_MAX && !m_watchlist.empty()) {
-            std::uniform_int_distribution<size_t> distWatch(0, m_watchlist.size() - 1);
-            bestIdx = m_watchlist[distWatch(re)];
+        // Step B: Buy deepest fundamental discount (>= 8% margin of safety below intrinsic value)
+        if (this->m_capital <= 200.0) break;
+
+        size_t bestBuyIdx = SIZE_MAX;
+        double deepestDiscount = 0.92;
+
+        for (size_t w = 0; w < wSize; ++w) {
+            size_t tIdx = m_watchlist[w];
+            double valRatio = tickers[tIdx].getValuationRatio();
+            if (valRatio < deepestDiscount) {
+                deepestDiscount = valRatio;
+                bestBuyIdx = tIdx;
+            }
         }
 
-        if (bestIdx != SIZE_MAX) {
-            this->addBuyOrder(tickers[bestIdx].getName(), this->m_capital / 3.0, currentDay + 5);
+        // Hold dry powder in cash if nothing on the watchlist is genuinely undervalued
+        if (bestBuyIdx != SIZE_MAX) {
+            this->addBuyOrder(tickers[bestBuyIdx].getName(), this->m_capital / 4.0, currentDay + 5);
         }
         break;
     }
     case 4: { // RNN TRADER
-        if (m_ringCount < 5) break;
+        if (this->m_capital <= 100.0 || m_ringCount < 5) break;
 
         size_t bestBuyIdx = SIZE_MAX;
         double bestUpside = 1.002;
@@ -392,16 +407,51 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 5: { // INVESTMENT BANK
-        if (this->m_capital < 1000000.0) break;
-
+    case 5: { // INVESTMENT BANK (Two-sided institutional fundamental desk)
         std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
-        const auto& chosenTicker = tickers[distTick(re)];
-        double heavySpend = this->m_capital * std::uniform_real_distribution<double>(0.10, 0.25)(re);
-        double heavyQty = heavySpend / static_cast<double>(chosenTicker.getPrice());
+        const size_t sampleCount = std::min<size_t>(80, tickers.size());
 
-        if (heavyQty >= 1.0 && this->m_capital >= heavySpend) {
-            this->addBuyOrder(chosenTicker.getName(), heavySpend, currentDay + 1);
+        // Step A: Sell overvalued inventory to supply institutional liquidity into rallies
+        size_t bestSellIdx = SIZE_MAX;
+        double highestVal = 1.10;
+        double sellShares = 0.0;
+
+        size_t bestBuyIdx = SIZE_MAX;
+        double lowestVal = 0.92;
+
+        for (size_t s = 0; s < sampleCount; ++s) {
+            size_t tIdx = distTick(re);
+            const auto& t = tickers[tIdx];
+            double valRatio = t.getValuationRatio();
+
+            if (valRatio > highestVal) {
+                double owned = this->getShares(t.getName());
+                if (owned >= 5.0) {
+                    highestVal = valRatio;
+                    bestSellIdx = tIdx;
+                    sellShares = owned;
+                }
+            }
+            if (valRatio < lowestVal) {
+                lowestVal = valRatio;
+                bestBuyIdx = tIdx;
+            }
+        }
+
+        if (bestSellIdx != SIZE_MAX) {
+            this->addSellOrder(tickers[bestSellIdx].getName(), std::max(1.0, sellShares * 0.30), currentDay + 2);
+            break;
+        }
+
+        if (bestBuyIdx != SIZE_MAX && this->m_capital >= 1000000.0) {
+            const auto& chosenTicker = tickers[bestBuyIdx];
+            double maxFloatSpend = static_cast<double>(chosenTicker.getCapitalization()) * 0.02;
+            double heavySpend = std::min(this->m_capital * 0.02, std::max(10000.0, maxFloatSpend));
+            double heavyQty = heavySpend / chosenTicker.getPrice();
+
+            if (heavyQty >= 1.0 && this->m_capital >= heavySpend) {
+                this->addBuyOrder(chosenTicker.getName(), heavySpend, currentDay + 1);
+            }
         }
         break;
     }

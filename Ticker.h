@@ -1,30 +1,28 @@
 #pragma once
 
-#include <iostream>
 #include <string>
-#include <vector>
-#include <map>
 
 class Ticker {
 private:
-	std::string m_name;
-	double m_volume;
-	double m_price;
+    std::string m_name;
+    long long m_volume;
+    double m_price;
+    double m_intrinsicValue;
 
 public:
-	Ticker();
-	Ticker(std::string n, double v, double p);
-	Ticker(std::string n, double c);
+    Ticker();
+    Ticker(std::string name, long long volume, double price, double intrinsicValue = -1.0);
 
-	void setName(std::string n);
-	std::string getName() const;
+    const std::string& getName() const;
+    long long getVolume() const;
+    double getPrice() const;
+    long long getCapitalization() const;
 
-	void setPrice(double p);
-	float getPrice() const;
+    double getIntrinsicValue() const;
+    double getValuationRatio() const;
 
-	void setVolume(double v);
-	long long getVolume() const;
-
-	void emitVolume(double v, double p);
-	long long getCapitalization() const;
+    void setPrice(double price);
+    void setIntrinsicValue(double value);
+    void driftIntrinsicValue(double factor);
+    void emitVolume(long long quantity, double executionPrice);
 };

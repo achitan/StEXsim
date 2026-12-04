@@ -69,6 +69,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
 
     long long processedTransactions = 0;
     constexpr int maxMatchesPerTickerPerPass = 4;
+    constexpr double feeRate = 0.001; // 0.10% (10 bps) transaction fee per side
     size_t lastVisited = m_rotationOffset % numTickers;
 
     // 2. Rotating round-robin passes distribute liquidity across all tickers evenly
@@ -128,14 +129,15 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 Player& buyer = players[bestBid.playerIdx];
                 Player& seller = players[bestAsk.playerIdx];
 
-                // Pre-trade buyer affordability guard:
+                // Pre-trade buyer affordability guard (including transaction fee):
                 // Long purchases cannot draw cash below 0; short-covering buys remain allowed.
                 double buyerShares = buyer.getShares(tName);
                 long long maxBuyQty = bestBid.quantity;
                 if (buyerShares >= 0.0) {
                     double cash = buyer.getCapital();
+                    double unitCostWithFee = executionPrice * (1.0 + feeRate);
                     long long affordable = (cash > 0.0)
-                        ? static_cast<long long>(std::floor(cash / executionPrice))
+                        ? static_cast<long long>(std::floor(cash / unitCostWithFee))
                         : 0;
                     if (affordable <= 0) {
                         std::pop_heap(bids.begin(), bids.end(), CompareBids{});
@@ -148,7 +150,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 }
 
                 // Pre-trade seller inventory / margin guard:
-                // Long-only typologies (2: Momentum, 3: Value, 5: IB) cannot sell more shares than they own.
+                // Long-only typologies (2: Momentum, 3: Value, 5: IB) cannot sell more shares than owned.
                 // Short-capable typologies (1: Noise, 4: RNN) require 50% initial margin on any short portion.
                 double sellerShares = seller.getShares(tName);
                 long long ownedWhole = (sellerShares > 0.0)
@@ -191,16 +193,18 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 asks.pop_back();
 
                 long long tradeQty = std::min(maxBuyQty, maxSellQty);
-                double totalCost = static_cast<double>(tradeQty) * executionPrice;
+                double grossValue = static_cast<double>(tradeQty) * executionPrice;
+                double buyerCost = grossValue * (1.0 + feeRate);
+                double sellerProceeds = grossValue * (1.0 - feeRate);
                 double qtyDouble = static_cast<double>(tradeQty);
 
                 ticker.emitVolume(tradeQty, executionPrice);
                 ticker.setPrice(executionPrice);
 
-                buyer.setCapital(buyer.getCapital() - totalCost);
+                buyer.setCapital(buyer.getCapital() - buyerCost);
                 buyer.addPortofolio(tName, qtyDouble);
 
-                seller.setCapital(seller.getCapital() + totalCost);
+                seller.setCapital(seller.getCapital() + sellerProceeds);
                 seller.addPortofolio(tName, -qtyDouble);
 
                 processedTransactions++;

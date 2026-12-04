@@ -1,53 +1,58 @@
 #include "Ticker.h"
+#include <algorithm>
+#include <cmath>
+#include <utility>
 
-Ticker::Ticker() {
-	this->m_name.clear();
-	this->m_price = 1.;
-	this->m_volume = 1;
+Ticker::Ticker()
+    : m_name("UNK"), m_volume(0), m_price(1.0), m_intrinsicValue(1.0) {}
+
+Ticker::Ticker(std::string name, long long volume, double price, double intrinsicValue)
+    : m_name(std::move(name)),
+    m_volume(std::max<long long>(0, volume)),
+    m_price(std::max(0.01, price)),
+    m_intrinsicValue((intrinsicValue > 0.0) ? std::max(0.01, intrinsicValue) : std::max(0.01, price)) {}
+
+const std::string& Ticker::getName() const {
+    return this->m_name;
 }
 
-Ticker::Ticker(std::string n, double v, double p) {
-	this->m_name = n;
-	this->m_volume = v;
-	this->m_price = p;
+long long Ticker::getVolume() const {
+    return this->m_volume;
 }
 
-Ticker::Ticker(std::string n, double c) {
-	this->m_name = n;
-	this->m_price = 1.;
-	this->m_volume = c;
+double Ticker::getPrice() const {
+    return this->m_price;
 }
 
-void Ticker::setName(std::string n) {
-	this->m_name = n;
+long long Ticker::getCapitalization() const {
+    return static_cast<long long>(std::llround(static_cast<double>(this->m_volume) * this->m_price));
 }
 
-void Ticker::setPrice(double p) {
-	this->m_price = p;
+double Ticker::getIntrinsicValue() const {
+    return this->m_intrinsicValue;
 }
 
-void Ticker::setVolume(double v) {
-	this->m_volume = v;
+double Ticker::getValuationRatio() const {
+    return (this->m_intrinsicValue > 0.0) ? (this->m_price / this->m_intrinsicValue) : 1.0;
 }
 
-void Ticker::emitVolume(double v, double p) {
-	this->m_volume += v;
-	this->m_price = p;
+void Ticker::setPrice(double price) {
+    this->m_price = std::max(0.01, price);
 }
 
-long long Ticker::getCapitalization() const { // Added const here
-	double result = static_cast<double>(this->m_volume) * static_cast<double>(this->m_price);
-	return static_cast<long long>(result);
+void Ticker::setIntrinsicValue(double value) {
+    this->m_intrinsicValue = std::max(0.01, value);
 }
 
-std::string Ticker::getName() const {         // Added const here
-	return this->m_name;
+void Ticker::driftIntrinsicValue(double factor) {
+    this->m_intrinsicValue = std::max(0.01, this->m_intrinsicValue * factor);
 }
 
-float Ticker::getPrice() const {              // Added const here
-	return this->m_price;
-}
-
-long long Ticker::getVolume() const {         // Added const here
-	return this->m_volume;
+void Ticker::emitVolume(long long quantity, double executionPrice) {
+    if (quantity > 0) {
+        this->m_volume += quantity;
+    }
+    if (executionPrice > 0.0) {
+        this->m_price = std::max(0.01, executionPrice);
+    }
 }

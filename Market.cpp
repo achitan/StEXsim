@@ -5,6 +5,7 @@ Market::Market(long long n, long m)
     : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)) {
     this->m_playerV.clear();
     this->m_tickerV.clear();
+    MarketEvent::resetCooldowns();
     this->createTickers(n);
     this->createPlayers(m);
     this->initFastLookups();
@@ -16,6 +17,7 @@ Market::Market(std::vector<Ticker> ts, std::vector<Player> ps)
     : m_mechanics(std::max<long long>(5000, static_cast<long long>(ps.size()) * 2)) {
     this->m_playerV.clear();
     this->m_tickerV.clear();
+    MarketEvent::resetCooldowns();
     this->m_playerV = ps;
     this->m_tickerV = ts;
     this->initFastLookups();
@@ -26,6 +28,7 @@ Market::Market(std::vector<Ticker> ts, std::vector<Player> ps)
 Market::Market(std::vector<Ticker> ts) : m_mechanics(10000) {
     this->m_tickerV.clear();
     this->m_playerV.clear();
+    MarketEvent::resetCooldowns();
     this->m_tickerV = ts;
     this->initFastLookups();
 }
@@ -52,6 +55,8 @@ void Market::createTickers(long long n) {
     std::vector<double> prices(ticks.size());
     std::uniform_int_distribution<long long> r_longlong(100'000, 1'000'000);
     std::uniform_real_distribution<double> r_double(1., 50.);
+    std::uniform_real_distribution<double> r_fairMult(0.88, 1.12);
+
     for (auto& v : volumes) {
         v = r_longlong(re);
     }
@@ -61,7 +66,9 @@ void Market::createTickers(long long n) {
     auto iterVs = volumes.begin();
     auto iterPs = prices.begin();
     for (auto& t : ticks) {
-        this->m_tickerV.push_back(Ticker(t, static_cast<double>(*iterVs), *iterPs));
+        double ipoPrice = *iterPs;
+        double intrinsicVal = ipoPrice * r_fairMult(re);
+        this->m_tickerV.push_back(Ticker(t, *iterVs, ipoPrice, intrinsicVal));
 
         ++iterVs; ++iterPs;
     }
@@ -80,7 +87,7 @@ void Market::createPlayers(long m) {
     std::random_device rd;
     std::default_random_engine re(rd());
 
-    std::uniform_int_distribution<long long> r_longlong(1'000, 1'000'000); // Retail capital
+    std::uniform_int_distribution<long long> r_longlong(1'000, 1'000'000);          // Retail capital
     std::uniform_int_distribution<long long> r_ib_capital(50'000'000, 200'000'000); // Massive IB capital
 
     // Uniform random integer generator for retail/algorithmic typologies: 1 to 4
@@ -88,7 +95,7 @@ void Market::createPlayers(long m) {
 
     std::uniform_int_distribution<size_t> distTick(0, this->m_tickerV.size() - 1);
     std::uniform_real_distribution<double> distShares(10.0, 100.0);
-    std::uniform_real_distribution<double> distIB_Shares(1000.0, 5000.0);
+    std::uniform_real_distribution<double> distIB_Shares(200.0, 1000.0);
 
     for (auto& c : capitals) {
         c = r_longlong(re);
@@ -103,8 +110,12 @@ void Market::createPlayers(long m) {
             Player ibPlayer(p, static_cast<double>(r_ib_capital(re)));
             ibPlayer.setBehaviour(5); // Investment Bank behavior
 
-            std::string randomTicker = this->m_tickerV[distTick(re)].getName();
-            ibPlayer.addPortofolio(randomTicker, distIB_Shares(re));
+            // Seed diversified institutional inventory across 100 tickers for two-sided liquidity
+            const size_t ibPositions = std::min<size_t>(100, this->m_tickerV.size());
+            for (size_t k = 0; k < ibPositions; ++k) {
+                const std::string& randomTicker = this->m_tickerV[distTick(re)].getName();
+                ibPlayer.addPortofolio(randomTicker, distIB_Shares(re));
+            }
 
             this->m_playerV.push_back(ibPlayer);
         }
@@ -113,7 +124,7 @@ void Market::createPlayers(long m) {
             Player newPlayer(p, static_cast<double>(*iterCs));
             newPlayer.setBehaviour(r_behavior(re));
 
-            std::string randomTicker = this->m_tickerV[distTick(re)].getName();
+            const std::string& randomTicker = this->m_tickerV[distTick(re)].getName();
             newPlayer.addPortofolio(randomTicker, distShares(re));
 
             this->m_playerV.push_back(newPlayer);
@@ -130,7 +141,7 @@ void Market::updateMarket() {
         player.checkAndHandleMarginCall(this->m_tickerV, date, &this->m_tickerIndex);
     }
 
-    // 2. Exogenous events, order placement, and matching
+    // 2. Exogenous fundamental drift/events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
     this->placeOrders();
     this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date);
@@ -204,18 +215,27 @@ void Market::placeOrders() {
                 for (size_t j = startIdx; j < endIdx; ++j) {
                     auto& p = m_playerV[j];
                     p.makeDecision(this->m_tickerV, date);
+                    const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
 
                     const auto& buyOrders = p.getBuyOrders();
                     for (const auto& ord : buyOrders) {
                         auto idxIt = m_tickerIndex.find(ord.first);
                         if (idxIt != m_tickerIndex.end()) {
-                            double basePrice = m_tickerV[idxIt->second].getPrice();
+                            const auto& t = m_tickerV[idxIt->second];
+                            double basePrice = t.getPrice();
                             if (basePrice > 0.0) {
                                 unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
                                 bool isMarginCall = (expiryDay <= date);
                                 double targetPrice = isMarginCall
                                     ? basePrice * 1.03
                                     : basePrice * (1.0 + priceVariance(re));
+
+                                // Fundamental traders never bid above intrinsic value
+                                if (!isMarginCall && isFundamentalTrader) {
+                                    targetPrice = std::min(targetPrice, t.getIntrinsicValue() * 0.98);
+                                }
+                                targetPrice = std::max(0.01, targetPrice);
+
                                 double quantity = ord.second.first / targetPrice;
                                 if (quantity >= 1.0) {
                                     localOrders.push_back({ idxIt->second, targetPrice,
@@ -229,13 +249,21 @@ void Market::placeOrders() {
                     for (const auto& ord : sellOrders) {
                         auto idxIt = m_tickerIndex.find(ord.first);
                         if (idxIt != m_tickerIndex.end()) {
-                            double basePrice = m_tickerV[idxIt->second].getPrice();
+                            const auto& t = m_tickerV[idxIt->second];
+                            double basePrice = t.getPrice();
                             if (basePrice > 0.0) {
                                 unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
                                 bool isMarginCall = (expiryDay <= date);
                                 double targetPrice = isMarginCall
                                     ? basePrice * 0.97
                                     : basePrice * (1.0 + priceVariance(re));
+
+                                // Fundamental traders keep asks anchored above intrinsic value
+                                if (!isMarginCall && isFundamentalTrader) {
+                                    targetPrice = std::max(targetPrice, t.getIntrinsicValue() * 1.02);
+                                }
+                                targetPrice = std::max(0.01, targetPrice);
+
                                 if (ord.second.first >= 1.0) {
                                     localOrders.push_back({ idxIt->second, targetPrice,
                                                             static_cast<long long>(ord.second.first), false, j, expiryDay });
