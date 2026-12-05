@@ -135,18 +135,47 @@ void Market::createPlayers(long m) {
     }
 }
 
+void Market::distributeDividends() {
+    constexpr double quarterlyYield = 0.005; // 0.5% per quarter (~2.0% annualized on intrinsicValue)
+
+    for (auto& player : this->m_playerV) {
+        if (player.isBankrupt()) continue;
+
+        double totalDividendCash = 0.0;
+        for (const auto& holding : player.getPortfolio()) {
+            if (holding.second == 0.0) continue;
+
+            auto idxIt = this->m_tickerIndex.find(holding.first);
+            if (idxIt != this->m_tickerIndex.end()) {
+                double divPerShare = this->m_tickerV[idxIt->second].getIntrinsicValue() * quarterlyYield;
+                // Longs (> 0) receive cash dividends; shorts (< 0) pay dividend in lieu
+                totalDividendCash += holding.second * divPerShare;
+            }
+        }
+
+        if (totalDividendCash != 0.0) {
+            player.setCapital(player.getCapital() + totalDividendCash);
+        }
+    }
+}
+
 void Market::updateMarket() {
-    // 1. Trigger preventative margin calls before placing orders
+    // 1. Distribute quarterly fundamental dividends (Days 90, 180, 270, 360)
+    if (date > 0 && date % 90 == 0) {
+        this->distributeDividends();
+    }
+
+    // 2. Trigger preventative margin calls before placing orders
     for (auto& player : this->m_playerV) {
         player.checkAndHandleMarginCall(this->m_tickerV, date, &this->m_tickerIndex);
     }
 
-    // 2. Exogenous fundamental drift/events, order placement, and matching
+    // 3. Exogenous fundamental drift/events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
     this->placeOrders();
     this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date);
 
-    // 3. Declare bankruptcy for anyone still insolvent AFTER settlement
+    // 4. Declare bankruptcy for anyone still insolvent AFTER settlement
     for (auto& player : this->m_playerV) {
         player.handleBankruptcy(this->m_tickerV, &this->m_tickerIndex);
     }
@@ -226,13 +255,17 @@ void Market::placeOrders() {
                             if (basePrice > 0.0) {
                                 unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
                                 bool isMarginCall = (expiryDay <= date);
+                                bool isCoveringShort = (p.getShares(ord.first) < 0.0);
+
                                 double targetPrice = isMarginCall
                                     ? basePrice * 1.03
-                                    : basePrice * (1.0 + priceVariance(re));
+                                    : (isCoveringShort && p.getBehaviour() == 5
+                                        ? basePrice * 1.015
+                                        : basePrice * (1.0 + priceVariance(re)));
 
-                                // Fundamental traders never bid above intrinsic value
-                                if (!isMarginCall && isFundamentalTrader) {
-                                    targetPrice = std::min(targetPrice, t.getIntrinsicValue() * 0.98);
+                                // Fundamental long buys cap at 1.00x intrinsicValue so 0.95-0.98x bargains can still cross asks
+                                if (!isMarginCall && !isCoveringShort && isFundamentalTrader) {
+                                    targetPrice = std::min(targetPrice, t.getIntrinsicValue());
                                 }
                                 targetPrice = std::max(0.01, targetPrice);
 
@@ -254,9 +287,13 @@ void Market::placeOrders() {
                             if (basePrice > 0.0) {
                                 unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
                                 bool isMarginCall = (expiryDay <= date);
+                                bool isBubbleArb = (p.getBehaviour() == 5 && t.getValuationRatio() > 1.35);
+
                                 double targetPrice = isMarginCall
                                     ? basePrice * 0.97
-                                    : basePrice * (1.0 + priceVariance(re));
+                                    : (isBubbleArb
+                                        ? basePrice * 0.985
+                                        : basePrice * (1.0 + priceVariance(re)));
 
                                 // Fundamental traders keep asks anchored above intrinsic value
                                 if (!isMarginCall && isFundamentalTrader) {

@@ -253,7 +253,7 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     thread_local std::mt19937 re(std::random_device{}());
 
     // 1. Random liquidity injection / profit taking (25% chance) for non-fundamental typologies
-    // Value (3) and Investment Banks (5) sell purposefully when holdings exceed intrinsicValue.
+    // Value (3) and Investment Banks (5) sell purposefully based on intrinsicValue bands.
     if (this->m_behaviour != 3 && this->m_behaviour != 5 &&
         !this->m_portofolio.empty() && std::uniform_int_distribution<int>(0, 3)(re) == 0) {
         for (const auto& holding : this->m_portofolio) {
@@ -316,13 +316,13 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 3: { // VALUE INVESTOR (Fundamental intrinsicValue anchor)
+    case 3: { // VALUE INVESTOR (Tuned buy < 0.98x | hold 0.98x-1.30x | trim > 1.30x)
         const size_t wSize = m_watchlist.size();
 
-        // Step A: Trim or exit watched holdings trading above intrinsic value (supplies asks into bubbles)
+        // Step A: Trim or exit watched holdings only once significantly overvalued (> 1.30x)
         if (!this->m_portofolio.empty()) {
             size_t bestSellIdx = SIZE_MAX;
-            double highestValuation = 1.12; // Require at least +12% premium over intrinsic value
+            double highestValuation = 1.30;
             double ownedToSell = 0.0;
 
             for (size_t w = 0; w < wSize; ++w) {
@@ -339,18 +339,18 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             }
 
             if (bestSellIdx != SIZE_MAX) {
-                double sellFraction = (highestValuation > 1.35) ? 0.80 : 0.40;
+                double sellFraction = (highestValuation > 1.60) ? 0.75 : 0.35;
                 double sellQty = std::max(1.0, ownedToSell * sellFraction);
                 this->addSellOrder(tickers[bestSellIdx].getName(), sellQty, currentDay + 3);
                 break;
             }
         }
 
-        // Step B: Buy deepest fundamental discount (>= 8% margin of safety below intrinsic value)
+        // Step B: Buy deepest fundamental discount below 0.98x intrinsicValue
         if (this->m_capital <= 200.0) break;
 
         size_t bestBuyIdx = SIZE_MAX;
-        double deepestDiscount = 0.92;
+        double deepestDiscount = 0.98;
 
         for (size_t w = 0; w < wSize; ++w) {
             size_t tIdx = m_watchlist[w];
@@ -361,19 +361,20 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             }
         }
 
-        // Hold dry powder in cash if nothing on the watchlist is genuinely undervalued
+        // Scale conviction with margin of safety: 1/3 cash on deep discounts (< 0.90x), 1/4 on moderate discounts
         if (bestBuyIdx != SIZE_MAX) {
-            this->addBuyOrder(tickers[bestBuyIdx].getName(), this->m_capital / 4.0, currentDay + 5);
+            double spend = (deepestDiscount < 0.90) ? (this->m_capital / 3.0) : (this->m_capital / 4.0);
+            this->addBuyOrder(tickers[bestBuyIdx].getName(), spend, currentDay + 5);
         }
         break;
     }
-    case 4: { // RNN TRADER
+    case 4: { // RNN TRADER (Fee-aware +-1.5% signal thresholds)
         if (this->m_capital <= 100.0 || m_ringCount < 5) break;
 
         size_t bestBuyIdx = SIZE_MAX;
-        double bestUpside = 1.002;
+        double bestUpside = 1.015;
         size_t bestShortIdx = SIZE_MAX;
-        double bestDownside = 0.995;
+        double bestDownside = 0.985;
         double shortTickerPrice = 0.0;
 
         const size_t wSize = m_watchlist.size();
@@ -407,50 +408,99 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 5: { // INVESTMENT BANK (Two-sided institutional fundamental desk)
-        std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
-        const size_t sampleCount = std::min<size_t>(80, tickers.size());
+    case 5: { // INVESTMENT BANK (Tuned deep buy < 0.85x | trim > 1.20x | bubble short > 1.35x | cover <= 1.02x)
+        struct Candidate {
+            size_t idx;
+            double ratio;
+        };
 
-        // Step A: Sell overvalued inventory to supply institutional liquidity into rallies
-        size_t bestSellIdx = SIZE_MAX;
-        double highestVal = 1.10;
-        double sellShares = 0.0;
+        std::vector<Candidate> bubbleTargets;
+        std::vector<Candidate> valueTargets;
+        bubbleTargets.reserve(64);
+        valueTargets.reserve(32);
 
-        size_t bestBuyIdx = SIZE_MAX;
-        double lowestVal = 0.92;
+        size_t bestTrimIdx = SIZE_MAX;
+        double highestTrimVal = 1.20;
+        double trimShares = 0.0;
+        int coversQueued = 0;
 
-        for (size_t s = 0; s < sampleCount; ++s) {
-            size_t tIdx = distTick(re);
+        for (size_t tIdx = 0; tIdx < tickers.size(); ++tIdx) {
             const auto& t = tickers[tIdx];
-            double valRatio = t.getValuationRatio();
+            double price = t.getPrice();
+            if (price <= 0.0) continue;
 
-            if (valRatio > highestVal) {
+            double valRatio = t.getValuationRatio();
+            double owned = this->getShares(t.getName());
+
+            // Step A: Cover profitable arbitrage shorts once price returns to fair value (<= 1.02x)
+            if (owned < -0.5 && valRatio <= 1.02 && coversQueued < 16) {
+                this->addBuyOrder(t.getName(), std::abs(owned) * price * 1.02, currentDay + 1);
+                ++coversQueued;
+                continue;
+            }
+
+            // Step B: Flag overheated rallies above 1.35x intrinsicValue for institutional short-arb
+            if (valRatio > 1.35) {
+                bubbleTargets.push_back({ tIdx, valRatio });
+            }
+            // Moderate overvaluation long inventory trim (> 1.20x)
+            else if (valRatio > highestTrimVal && owned >= 5.0) {
+                highestTrimVal = valRatio;
+                bestTrimIdx = tIdx;
+                trimShares = owned;
+            }
+            // Step C: Reserve institutional buying floor for deep crashes (< 0.85x)
+            else if (valRatio < 0.85) {
+                valueTargets.push_back({ tIdx, valRatio });
+            }
+        }
+
+        // Execute bubble-arbitrage supply/shorts on the 16 most overheated tickers
+        if (!bubbleTargets.empty()) {
+            size_t arbCount = std::min<size_t>(16, bubbleTargets.size());
+            std::partial_sort(bubbleTargets.begin(), bubbleTargets.begin() + arbCount, bubbleTargets.end(),
+                [](const Candidate& a, const Candidate& b) { return a.ratio > b.ratio; });
+
+            for (size_t k = 0; k < arbCount; ++k) {
+                const auto& t = tickers[bubbleTargets[k].idx];
+                double price = t.getPrice();
                 double owned = this->getShares(t.getName());
-                if (owned >= 5.0) {
-                    highestVal = valRatio;
-                    bestSellIdx = tIdx;
-                    sellShares = owned;
+
+                // Cap short exposure per ticker to 0.5% of IB cash or 1% of market cap
+                double maxShortDollars = std::min(this->m_capital * 0.005,
+                    std::max(25000.0, static_cast<double>(t.getCapitalization()) * 0.01));
+                double currentShortDollars = (owned < 0.0) ? (std::abs(owned) * price) : 0.0;
+                double remainingShortDollars = std::max(0.0, maxShortDollars - currentShortDollars);
+
+                double sellQty = (owned > 0.0) ? owned : 0.0;
+                sellQty += remainingShortDollars / price;
+
+                if (sellQty >= 1.0) {
+                    this->addSellOrder(t.getName(), sellQty, currentDay + 1);
                 }
             }
-            if (valRatio < lowestVal) {
-                lowestVal = valRatio;
-                bestBuyIdx = tIdx;
-            }
         }
 
-        if (bestSellIdx != SIZE_MAX) {
-            this->addSellOrder(tickers[bestSellIdx].getName(), std::max(1.0, sellShares * 0.30), currentDay + 2);
-            break;
+        // Trim the single most overvalued non-bubble long holding
+        if (bestTrimIdx != SIZE_MAX) {
+            this->addSellOrder(tickers[bestTrimIdx].getName(), std::max(1.0, trimShares * 0.30), currentDay + 2);
         }
 
-        if (bestBuyIdx != SIZE_MAX && this->m_capital >= 1000000.0) {
-            const auto& chosenTicker = tickers[bestBuyIdx];
-            double maxFloatSpend = static_cast<double>(chosenTicker.getCapitalization()) * 0.02;
-            double heavySpend = std::min(this->m_capital * 0.02, std::max(10000.0, maxFloatSpend));
-            double heavyQty = heavySpend / chosenTicker.getPrice();
+        // Provide crash-floor buying on up to 4 deeply distressed tickers (< 0.85x)
+        if (!valueTargets.empty() && this->m_capital >= 1000000.0) {
+            size_t buyCount = std::min<size_t>(4, valueTargets.size());
+            std::partial_sort(valueTargets.begin(), valueTargets.begin() + buyCount, valueTargets.end(),
+                [](const Candidate& a, const Candidate& b) { return a.ratio < b.ratio; });
 
-            if (heavyQty >= 1.0 && this->m_capital >= heavySpend) {
-                this->addBuyOrder(chosenTicker.getName(), heavySpend, currentDay + 1);
+            for (size_t k = 0; k < buyCount; ++k) {
+                const auto& t = tickers[valueTargets[k].idx];
+                double maxFloatSpend = static_cast<double>(t.getCapitalization()) * 0.01;
+                double heavySpend = std::min(this->m_capital * 0.005, std::max(10000.0, maxFloatSpend));
+                double heavyQty = heavySpend / t.getPrice();
+
+                if (heavyQty >= 1.0 && this->m_capital >= heavySpend) {
+                    this->addBuyOrder(t.getName(), heavySpend, currentDay + 1);
+                }
             }
         }
         break;

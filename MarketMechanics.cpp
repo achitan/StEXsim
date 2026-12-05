@@ -150,8 +150,8 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 }
 
                 // Pre-trade seller inventory / margin guard:
-                // Long-only typologies (2: Momentum, 3: Value, 5: IB) cannot sell more shares than owned.
-                // Short-capable typologies (1: Noise, 4: RNN) require 50% initial margin on any short portion.
+                // Long-only typologies (2: Momentum, 3: Value) cannot sell more shares than owned.
+                // Short-capable typologies (1: Noise, 4: RNN, 5: Investment Bank) require 50% initial margin.
                 double sellerShares = seller.getShares(tName);
                 long long ownedWhole = (sellerShares > 0.0)
                     ? static_cast<long long>(std::floor(sellerShares))
@@ -159,7 +159,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 long long maxSellQty = bestAsk.quantity;
 
                 int sellerBehav = seller.getBehaviour();
-                bool canShort = (sellerBehav == 1 || sellerBehav == 4);
+                bool canShort = (sellerBehav == 1 || sellerBehav == 4 || sellerBehav == 5);
 
                 if (!canShort) {
                     if (ownedWhole <= 0) {

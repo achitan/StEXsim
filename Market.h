@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <random>
 #include <algorithm>
 #include <thread>
@@ -25,6 +26,7 @@ private:
 	void fulfillOrders();
 	void recordMarket();
 	void updateIndeces();
+	void distributeDividends();
 	std::unordered_map<std::string, size_t> m_tickerIndex;
 	std::vector<double> m_priceMean;
 	std::vector<double> m_priceM2;
