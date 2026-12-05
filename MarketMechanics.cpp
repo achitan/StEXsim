@@ -69,7 +69,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
 
     long long processedTransactions = 0;
     constexpr int maxMatchesPerTickerPerPass = 4;
-    constexpr double feeRate = 0.001; // 0.10% (10 bps) transaction fee per side
+    constexpr double feeRate = 0.0005; // 0.05% (5 bps) transaction fee per side
     size_t lastVisited = m_rotationOffset % numTickers;
 
     // 2. Rotating round-robin passes distribute liquidity across all tickers evenly
@@ -119,7 +119,9 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
 
                 Order bestBid = topBid;
                 Order bestAsk = topAsk;
-                double executionPrice = bestAsk.price;
+
+                // Symmetric midpoint clearing eliminates ask-side downward drift while respecting both limit prices
+                double executionPrice = 0.5 * (bestBid.price + bestAsk.price);
                 if (executionPrice <= 0.0) {
                     std::pop_heap(asks.begin(), asks.end(), CompareAsks{});
                     asks.pop_back();
@@ -150,8 +152,8 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 }
 
                 // Pre-trade seller inventory / margin guard:
-                // Long-only typologies (2: Momentum, 3: Value) cannot sell more shares than owned.
-                // Short-capable typologies (1: Noise, 4: RNN, 5: Investment Bank) require 50% initial margin.
+                // Long-only typologies (2: Momentum, 3: Value, 5: Investment Bank) cannot sell more than owned.
+                // Short-capable typologies (1: Noise, 4: RNN) require 50% initial margin on any short portion.
                 double sellerShares = seller.getShares(tName);
                 long long ownedWhole = (sellerShares > 0.0)
                     ? static_cast<long long>(std::floor(sellerShares))
@@ -159,7 +161,7 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 long long maxSellQty = bestAsk.quantity;
 
                 int sellerBehav = seller.getBehaviour();
-                bool canShort = (sellerBehav == 1 || sellerBehav == 4 || sellerBehav == 5);
+                bool canShort = (sellerBehav == 1 || sellerBehav == 4);
 
                 if (!canShort) {
                     if (ownedWhole <= 0) {

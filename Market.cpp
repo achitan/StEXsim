@@ -75,63 +75,100 @@ void Market::createTickers(long long n) {
 }
 
 void Market::createPlayers(long m) {
-    std::vector<std::string> players(static_cast<size_t>(m));
-    std::vector<long long> capitals(static_cast<size_t>(m));
-    std::string buff("Player");
-    long i = 1;
-    for (auto& p : players) {
-        p = buff + std::to_string(i);
-        i++;
-    }
+    if (m <= 0) return;
+
+    const size_t numPlayers = static_cast<size_t>(m);
+    const size_t numTickers = this->m_tickerV.size();
+
+    this->m_playerV.reserve(this->m_playerV.size() + numPlayers);
 
     std::random_device rd;
-    std::default_random_engine re(rd());
+    std::mt19937 re(rd());
 
-    std::uniform_int_distribution<long long> r_longlong(1'000, 1'000'000);          // Retail capital
-    std::uniform_int_distribution<long long> r_ib_capital(50'000'000, 200'000'000); // Massive IB capital
+    std::uniform_int_distribution<long long> r_retailWealth(1'000, 1'000'000);       // Retail Day-0 total wealth
+    std::uniform_int_distribution<long long> r_ibWealth(50'000'000, 200'000'000);    // Investment Bank Day-0 total wealth
+    std::uniform_int_distribution<int> r_behavior(1, 4);                             // Retail typologies 1..4
+    std::uniform_real_distribution<double> distEquityRatio(0.40, 0.60);              // Balanced ~50/50 cash vs equity
+    std::uniform_int_distribution<size_t> distTick(0, numTickers > 0 ? numTickers - 1 : 0);
 
-    // Uniform random integer generator for retail/algorithmic typologies: 1 to 4
-    std::uniform_int_distribution<int> r_behavior(1, 4);
+    for (size_t playerIndex = 0; playerIndex < numPlayers; ++playerIndex) {
+        std::string playerName = "Player" + std::to_string(playerIndex + 1);
 
-    std::uniform_int_distribution<size_t> distTick(0, this->m_tickerV.size() - 1);
-    std::uniform_real_distribution<double> distShares(10.0, 100.0);
-    std::uniform_real_distribution<double> distIB_Shares(200.0, 1000.0);
-
-    for (auto& c : capitals) {
-        c = r_longlong(re);
-    }
-
-    auto iterCs = capitals.begin();
-    long playerIndex = 0;
-
-    for (auto& p : players) {
         // Designate the first 3 players as Investment Banks (Behavior 5)
         if (playerIndex < 3) {
-            Player ibPlayer(p, static_cast<double>(r_ib_capital(re)));
-            ibPlayer.setBehaviour(5); // Investment Bank behavior
+            double totalWealth = static_cast<double>(r_ibWealth(re));
+            double equityBudget = (numTickers > 0) ? (totalWealth * 0.50) : 0.0;
+            double cashRemaining = totalWealth - equityBudget;
 
-            // Seed diversified institutional inventory across 100 tickers for two-sided liquidity
-            const size_t ibPositions = std::min<size_t>(100, this->m_tickerV.size());
-            for (size_t k = 0; k < ibPositions; ++k) {
-                const std::string& randomTicker = this->m_tickerV[distTick(re)].getName();
-                ibPlayer.addPortofolio(randomTicker, distIB_Shares(re));
+            Player ibPlayer(playerName, cashRemaining);
+            ibPlayer.setBehaviour(5);
+
+            // Spread institutional Day-0 equity across the entire ticker universe for market-wide ask depth
+            if (numTickers > 0) {
+                double perTickerBudget = equityBudget / static_cast<double>(numTickers);
+                for (const auto& t : this->m_tickerV) {
+                    double price = t.getPrice();
+                    double shares = (price > 0.0) ? std::floor(perTickerBudget / price) : 0.0;
+                    if (shares >= 1.0) {
+                        ibPlayer.addPortofolio(t.getName(), shares);
+                        cashRemaining += (perTickerBudget - shares * price);
+                    }
+                    else {
+                        cashRemaining += perTickerBudget;
+                    }
+                }
+                ibPlayer.setCapital(cashRemaining);
             }
 
-            this->m_playerV.push_back(ibPlayer);
+            this->m_playerV.push_back(std::move(ibPlayer));
         }
         else {
             // Standard retail / algorithmic players (Behaviors 1 through 4)
-            Player newPlayer(p, static_cast<double>(*iterCs));
+            double totalWealth = static_cast<double>(r_retailWealth(re));
+            double equityBudget = (numTickers > 0) ? (totalWealth * distEquityRatio(re)) : 0.0;
+            double cashRemaining = totalWealth - equityBudget;
+
+            Player newPlayer(playerName, cashRemaining);
             newPlayer.setBehaviour(r_behavior(re));
 
-            const std::string& randomTicker = this->m_tickerV[distTick(re)].getName();
-            newPlayer.addPortofolio(randomTicker, distShares(re));
+            // Diversify Day-0 equity across up to 8 distinct tickers (~50/50 cash-to-equity balance)
+            if (numTickers > 0) {
+                const size_t numPositions = std::min<size_t>(8, numTickers);
+                size_t picked[8];
+                size_t pickedCount = 0;
 
-            this->m_playerV.push_back(newPlayer);
+                while (pickedCount < numPositions) {
+                    size_t candidate = distTick(re);
+                    bool duplicate = false;
+                    for (size_t k = 0; k < pickedCount; ++k) {
+                        if (picked[k] == candidate) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) {
+                        picked[pickedCount++] = candidate;
+                    }
+                }
+
+                double perSlotBudget = equityBudget / static_cast<double>(numPositions);
+                for (size_t k = 0; k < numPositions; ++k) {
+                    const auto& t = this->m_tickerV[picked[k]];
+                    double price = t.getPrice();
+                    double shares = (price > 0.0) ? std::floor(perSlotBudget / price) : 0.0;
+                    if (shares >= 1.0) {
+                        newPlayer.addPortofolio(t.getName(), shares);
+                        cashRemaining += (perSlotBudget - shares * price);
+                    }
+                    else {
+                        cashRemaining += perSlotBudget;
+                    }
+                }
+                newPlayer.setCapital(cashRemaining);
+            }
+
+            this->m_playerV.push_back(std::move(newPlayer));
         }
-
-        ++iterCs;
-        ++playerIndex;
     }
 }
 
@@ -243,7 +280,7 @@ void Market::placeOrders() {
 
                 for (size_t j = startIdx; j < endIdx; ++j) {
                     auto& p = m_playerV[j];
-                    p.makeDecision(this->m_tickerV, date);
+                    p.makeDecision(this->m_tickerV, date, &this->m_tickerIndex);
                     const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
 
                     const auto& buyOrders = p.getBuyOrders();
@@ -259,11 +296,9 @@ void Market::placeOrders() {
 
                                 double targetPrice = isMarginCall
                                     ? basePrice * 1.03
-                                    : (isCoveringShort && p.getBehaviour() == 5
-                                        ? basePrice * 1.015
-                                        : basePrice * (1.0 + priceVariance(re)));
+                                    : basePrice * (1.0 + priceVariance(re));
 
-                                // Fundamental long buys cap at 1.00x intrinsicValue so 0.95-0.98x bargains can still cross asks
+                                // Fundamental long buys cap at 1.00x intrinsicValue
                                 if (!isMarginCall && !isCoveringShort && isFundamentalTrader) {
                                     targetPrice = std::min(targetPrice, t.getIntrinsicValue());
                                 }
@@ -287,13 +322,10 @@ void Market::placeOrders() {
                             if (basePrice > 0.0) {
                                 unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
                                 bool isMarginCall = (expiryDay <= date);
-                                bool isBubbleArb = (p.getBehaviour() == 5 && t.getValuationRatio() > 1.35);
 
                                 double targetPrice = isMarginCall
                                     ? basePrice * 0.97
-                                    : (isBubbleArb
-                                        ? basePrice * 0.985
-                                        : basePrice * (1.0 + priceVariance(re)));
+                                    : basePrice * (1.0 + priceVariance(re));
 
                                 // Fundamental traders keep asks anchored above intrinsic value
                                 if (!isMarginCall && isFundamentalTrader) {

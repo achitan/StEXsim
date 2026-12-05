@@ -57,7 +57,8 @@ public:
     double getShares(const std::string& tickerName) const;
 
     void addPortofolio(std::string t, double v);
-    void makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay);
+    void makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay,
+        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
     void checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
     void handleBankruptcy(const std::vector<Ticker>& tickers,
