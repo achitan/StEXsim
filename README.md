@@ -2,7 +2,7 @@
 
 StEXsim is an agent-based stock market simulator written in C++20. Thousands of players with different strategies trade 2,400 tickers on real order books for a simulated year. Prices aren't drawn from a formula: they come from the trades those players make.
 
-A default run has 10,000 players, takes about 25 seconds in a Release build, and can be repeated exactly from its seed.
+A default run has 10,000 players, takes about 6 to 7 seconds in a Release build, and can be repeated exactly from its seed.
 
 ## What it does
 
@@ -181,7 +181,7 @@ msbuild StockExchangeSim.vcxproj /p:Configuration=Release /p:Platform=x64
 .\x64\Release\StockExchangeSim.exe --seed 42
 ```
 
-The build copies `rnn_training_data.csv` next to the executable. A Debug build also works, but startup training takes about 16 seconds instead of about 0.5.
+The build copies `rnn_training_data.csv` next to the executable. A Debug build also works, but it is much slower: startup training takes about 16 seconds instead of about 0.5, and a full run takes about 5 minutes.
 
 ## Command line
 
@@ -207,11 +207,11 @@ Starting holdings can't exceed a ticker's shares outstanding.
 ### One simulated day
 
 1. Pay dividends, on days 90, 180, 270 and 360.
-2. Check margin and queue any forced orders.
+2. Check margin and queue any forced orders, in parallel.
 3. Apply fundamental drift and market shocks.
-4. Let every player decide and place orders, in parallel.
+4. Forecast every ticker once per RNN model, then let every player decide and place orders, in parallel.
 5. Match orders on every book.
-6. Declare insolvent players bankrupt.
+6. Find insolvent players in parallel and declare them bankrupt.
 7. Record prices and market statistics.
 
 ### Strategies
@@ -262,7 +262,7 @@ At every start, the simulator:
 
 1. Loads `rnn_training_data.csv`, and stops with an error if the file is missing or malformed.
 2. Trains 8 models in parallel, each from its own starting weights and random sample of the data (Adam, truncated backpropagation through time, returns clipped to ±20%).
-3. Assigns one model to each RNN trader, so traders can disagree with each other.
+3. Assigns one model to each RNN trader, so traders can disagree with each other. Traders sharing a model read the same daily forecast table rather than each running the model themselves.
 
 The CSV holds 10 independent simulated years (seeds 1000 to 1009) with 250 randomly chosen tickers per year, about 915,000 rows and 19 MB:
 
@@ -274,7 +274,7 @@ seed,ticker,day,price
 
 The generating market has **no RNN traders**, so the data reflects a market from before fast prediction algorithms.
 
-Regenerate the file after changing market behaviour. It takes a few minutes, and writes to the current folder unless you pass `--training-data`:
+Regenerate the file after changing market behaviour. It takes about a minute, and writes to the current folder unless you pass `--training-data`:
 
 ```powershell
 .\x64\Release\StockExchangeSim.exe --generate-training-data
@@ -294,6 +294,7 @@ Next-day returns are hard to predict, so expect a weak signal. On a held-out yea
 | `Ticker` | Price, shares outstanding, traded volume and intrinsic value |
 | `RNNTraining` | Training data loading and generation, and model training |
 | `TechnicalAnalyzer` | The RNN model, plus SMA, EMA, RSI, MACD and Bollinger Band calculations |
+| `ParallelFor.h` | Shared worker thread pool |
 | `SimRandom.h` | Seeded random number streams |
 | `Plotter` | ASCII line charts and histograms |
 | `MarketException.h` | Simulator exception types |

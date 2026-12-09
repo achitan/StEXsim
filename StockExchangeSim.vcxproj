@@ -159,6 +159,7 @@
     <ClInclude Include="Player.h" />
     <ClInclude Include="Plotter.h" />
     <ClInclude Include="RNNTraining.h" />
+    <ClInclude Include="ParallelFor.h" />
     <ClInclude Include="SimRandom.h" />
     <ClInclude Include="TechnicalAnalyzer.h" />
     <ClInclude Include="Ticker.h" />

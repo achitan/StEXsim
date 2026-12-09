@@ -74,6 +74,9 @@
     <ClInclude Include="RNNTraining.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ParallelFor.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="SimRandom.h">
       <Filter>Header Files</Filter>
     </ClInclude>

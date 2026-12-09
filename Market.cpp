@@ -1,5 +1,6 @@
 #include "Market.h"
 #include "MarketEvent.h"
+#include "ParallelFor.h"
 
 Market::Market(long long n, long m, bool includeRnnTraders)
     : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)),
@@ -217,9 +218,12 @@ void Market::updateMarket() {
     }
 
     // 2. Trigger preventative margin calls before placing orders
-    for (auto& player : this->m_playerV) {
-        player.checkAndHandleMarginCall(this->m_tickerV, date, &this->m_tickerIndex);
-    }
+    constexpr size_t playersPerBlock = 256;
+    parallelBlocks(m_playerV.size(), playersPerBlock, [this](size_t, size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            m_playerV[i].checkAndHandleMarginCall(m_tickerV, date, &m_tickerIndex);
+        }
+    });
 
     // 3. Exogenous fundamental drift/events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
@@ -227,8 +231,14 @@ void Market::updateMarket() {
     this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date, &this->m_tickerIndex);
 
     // 4. Declare bankruptcy for anyone still insolvent AFTER settlement
-    for (auto& player : this->m_playerV) {
-        player.handleBankruptcy(this->m_tickerV, this->m_clearingLedger, &this->m_tickerIndex);
+    std::vector<char> insolvent(m_playerV.size(), 0);
+    parallelBlocks(m_playerV.size(), playersPerBlock, [&](size_t, size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            insolvent[i] = m_playerV[i].isInsolvent(m_tickerV, &m_tickerIndex) ? 1 : 0;
+        }
+    });
+    for (size_t i = 0; i < m_playerV.size(); ++i) {
+        if (insolvent[i]) m_playerV[i].declareBankruptcy(m_clearingLedger);
     }
 
     ++date;
@@ -260,12 +270,39 @@ void Market::fulfillOrders() {
     }
 }
 
-void Market::placeOrders() {
-    unsigned int numThreads = std::thread::hardware_concurrency();
-    if (numThreads == 0) numThreads = 4;
+void Market::updateRnnForecasts() {
+    const size_t numTickers = m_tickerV.size();
+    constexpr size_t window = RNNAnalyzer::kInputWindow;
 
-    size_t totalPlayers = m_playerV.size();
-    size_t chunkSz = (totalPlayers + numThreads - 1) / numThreads;
+    for (size_t t = 0; t < numTickers; ++t) {
+        const double price = m_tickerV[t].getPrice();
+        m_rnnPriceRing[t * window + m_rnnRingHead] = (price > 0.0) ? price : 0.01;
+    }
+    if (++m_rnnRingHead == window) m_rnnRingHead = 0;
+    if (m_rnnRingCount < window) ++m_rnnRingCount;
+
+    if (m_rnnModels.empty() || m_rnnRingCount < 5) return;
+
+    // Traders with the same model see the same prices, so each model forecasts each ticker once per day
+    const size_t newestPos = (m_rnnRingHead + window - 1) % window;
+    const size_t oldestPos = (m_rnnRingCount == window) ? m_rnnRingHead : 0;
+    m_rnnForecasts.resize(m_rnnModels.size() * numTickers);
+
+    constexpr size_t tickersPerBlock = 64;
+    parallelBlocks(numTickers, tickersPerBlock, [&](size_t, size_t begin, size_t end) {
+        for (size_t t = begin; t < end; ++t) {
+            const double* prices = &m_rnnPriceRing[t * window];
+            for (size_t m = 0; m < m_rnnModels.size(); ++m) {
+                const double predicted = m_rnnModels[m]->predictLastRing(prices, window, oldestPos, m_rnnRingCount);
+                m_rnnForecasts[m * numTickers + t] = predicted / prices[newestPos];
+            }
+        }
+    });
+}
+
+void Market::placeOrders() {
+    this->updateRnnForecasts();
+    const double* rnnForecasts = m_rnnForecasts.empty() ? nullptr : m_rnnForecasts.data();
 
     struct PendingOrder {
         size_t tickerIdx;
@@ -276,98 +313,91 @@ void Market::placeOrders() {
         unsigned int expiryDay;
     };
 
-    std::vector<std::vector<PendingOrder>> threadOrders(numThreads);
+    // Orders are collected per block and merged in block order, so the book sequence follows player order
+    constexpr size_t playersPerBlock = 64;
+    const size_t totalPlayers = m_playerV.size();
+    std::vector<std::vector<PendingOrder>> blockOrders((totalPlayers + playersPerBlock - 1) / playersPerBlock);
 
-    {
-        std::vector<std::jthread> threads;
-        threads.reserve(numThreads);
+    parallelBlocks(totalPlayers, playersPerBlock, [&](size_t block, size_t startIdx, size_t endIdx) {
+        auto& localOrders = blockOrders[block];
+        std::uniform_real_distribution<double> priceVariance(-0.03, 0.03);
+        localOrders.reserve(endIdx - startIdx);
 
-        for (unsigned int i = 0; i < numThreads; ++i) {
-            size_t startIdx = i * chunkSz;
-            size_t endIdx = std::min(startIdx + chunkSz, totalPlayers);
-            if (startIdx >= endIdx) break;
+        for (size_t j = startIdx; j < endIdx; ++j) {
+            auto& p = m_playerV[j];
+            auto& re = p.rng();
+            p.makeDecision(this->m_tickerV, date, &this->m_tickerIndex, rnnForecasts);
+            const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
 
-            threads.emplace_back([this, startIdx, endIdx, &localOrders = threadOrders[i]]() {
-                std::uniform_real_distribution<double> priceVariance(-0.03, 0.03);
-                localOrders.reserve(endIdx - startIdx);
+            const auto& buyOrders = p.getBuyOrders();
+            for (const auto& ord : buyOrders) {
+                auto idxIt = m_tickerIndex.find(ord.first);
+                if (idxIt != m_tickerIndex.end()) {
+                    const auto& t = m_tickerV[idxIt->second];
+                    double basePrice = t.getPrice();
+                    if (basePrice > 0.0) {
+                        unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
+                        bool isMarginCall = (expiryDay <= date);
+                        bool isCoveringShort = (p.getShares(ord.first) < 0.0);
 
-                for (size_t j = startIdx; j < endIdx; ++j) {
-                    auto& p = m_playerV[j];
-                    auto& re = p.rng();
-                    p.makeDecision(this->m_tickerV, date, &this->m_tickerIndex);
-                    const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
+                        double targetPrice = isMarginCall
+                            ? basePrice * 1.03
+                            : basePrice * (1.0 + priceVariance(re));
 
-                    const auto& buyOrders = p.getBuyOrders();
-                    for (const auto& ord : buyOrders) {
-                        auto idxIt = m_tickerIndex.find(ord.first);
-                        if (idxIt != m_tickerIndex.end()) {
-                            const auto& t = m_tickerV[idxIt->second];
-                            double basePrice = t.getPrice();
-                            if (basePrice > 0.0) {
-                                unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
-                                bool isMarginCall = (expiryDay <= date);
-                                bool isCoveringShort = (p.getShares(ord.first) < 0.0);
+                        // Fundamental long buys cap at 1.00x intrinsicValue
+                        if (!isMarginCall && !isCoveringShort && isFundamentalTrader) {
+                            targetPrice = std::min(targetPrice, t.getIntrinsicValue());
+                        }
+                        targetPrice = std::max(0.01, targetPrice);
 
-                                double targetPrice = isMarginCall
-                                    ? basePrice * 1.03
-                                    : basePrice * (1.0 + priceVariance(re));
-
-                                // Fundamental long buys cap at 1.00x intrinsicValue
-                                if (!isMarginCall && !isCoveringShort && isFundamentalTrader) {
-                                    targetPrice = std::min(targetPrice, t.getIntrinsicValue());
-                                }
-                                targetPrice = std::max(0.01, targetPrice);
-
-                                // A forced cover closes the actual short; its dollar amount was priced
-                                // before today's market events and would buy the wrong share count
-                                double quantity = isMarginCall
-                                    ? std::ceil(-p.getShares(ord.first))
-                                    : ord.second.first / targetPrice;
-                                if (quantity >= 1.0) {
-                                    localOrders.push_back({ idxIt->second, targetPrice,
-                                                            static_cast<long long>(quantity), true, j, expiryDay });
-                                }
-                            }
+                        // A forced cover closes the actual short; its dollar amount was priced
+                        // before today's market events and would buy the wrong share count
+                        double quantity = isMarginCall
+                            ? std::ceil(-p.getShares(ord.first))
+                            : ord.second.first / targetPrice;
+                        if (quantity >= 1.0) {
+                            localOrders.push_back({ idxIt->second, targetPrice,
+                                                    static_cast<long long>(quantity), true, j, expiryDay });
                         }
                     }
-
-                    const auto& sellOrders = p.getSellOrders();
-                    for (const auto& ord : sellOrders) {
-                        auto idxIt = m_tickerIndex.find(ord.first);
-                        if (idxIt != m_tickerIndex.end()) {
-                            const auto& t = m_tickerV[idxIt->second];
-                            double basePrice = t.getPrice();
-                            if (basePrice > 0.0) {
-                                unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
-                                bool isMarginCall = (expiryDay <= date);
-
-                                double targetPrice = isMarginCall
-                                    ? basePrice * 0.97
-                                    : basePrice * (1.0 + priceVariance(re));
-
-                                // Fundamental traders keep asks anchored above intrinsic value
-                                if (!isMarginCall && isFundamentalTrader) {
-                                    targetPrice = std::max(targetPrice, t.getIntrinsicValue() * 1.02);
-                                }
-                                targetPrice = std::max(0.01, targetPrice);
-
-                                if (ord.second.first >= 1.0) {
-                                    localOrders.push_back({ idxIt->second, targetPrice,
-                                                            static_cast<long long>(ord.second.first), false, j, expiryDay });
-                                }
-                            }
-                        }
-                    }
-
-                    p.deleteBuyOrder("*");
-                    p.deleteSellOrder("*");
                 }
-                });
+            }
+
+            const auto& sellOrders = p.getSellOrders();
+            for (const auto& ord : sellOrders) {
+                auto idxIt = m_tickerIndex.find(ord.first);
+                if (idxIt != m_tickerIndex.end()) {
+                    const auto& t = m_tickerV[idxIt->second];
+                    double basePrice = t.getPrice();
+                    if (basePrice > 0.0) {
+                        unsigned int expiryDay = static_cast<unsigned int>(std::max(0, ord.second.second));
+                        bool isMarginCall = (expiryDay <= date);
+
+                        double targetPrice = isMarginCall
+                            ? basePrice * 0.97
+                            : basePrice * (1.0 + priceVariance(re));
+
+                        // Fundamental traders keep asks anchored above intrinsic value
+                        if (!isMarginCall && isFundamentalTrader) {
+                            targetPrice = std::max(targetPrice, t.getIntrinsicValue() * 1.02);
+                        }
+                        targetPrice = std::max(0.01, targetPrice);
+
+                        if (ord.second.first >= 1.0) {
+                            localOrders.push_back({ idxIt->second, targetPrice,
+                                                    static_cast<long long>(ord.second.first), false, j, expiryDay });
+                        }
+                    }
+                }
+            }
+
+            p.deleteBuyOrder("*");
+            p.deleteSellOrder("*");
         }
-    } // All worker threads join here
+    });
 
     // Single-threaded lock-free merge into order books
-    for (const auto& batch : threadOrders) {
+    for (const auto& batch : blockOrders) {
         for (const auto& o : batch) {
             this->m_mechanics.addOrder(o.tickerIdx, o.price, o.qty, o.isBuy, o.playerIdx, o.expiryDay);
         }
@@ -513,6 +543,10 @@ void Market::initFastLookups() {
     m_priceMean.assign(m_tickerV.size(), 0.0);
     m_priceM2.assign(m_tickerV.size(), 0.0);
     m_priceCount = 0;
+    m_rnnPriceRing.assign(m_tickerV.size() * RNNAnalyzer::kInputWindow, 0.0);
+    m_rnnRingHead = 0;
+    m_rnnRingCount = 0;
+    m_rnnForecasts.clear();
     date = 0; // Each market starts its own calendar
     for (size_t i = 0; i < m_playerV.size(); ++i) {
         m_playerV[i].setRng(SimRandom::stream(SimRandom::kPlayerStreamBase + i));
@@ -521,9 +555,10 @@ void Market::initFastLookups() {
 
 void Market::setRnnModels(const std::vector<std::shared_ptr<const RNNAnalyzer>>& models) {
     if (models.empty()) return;
+    m_rnnModels = models;
     for (size_t i = 0; i < m_playerV.size(); ++i) {
         if (m_playerV[i].getBehaviour() == 4) {
-            m_playerV[i].setRnnModel(models[i % models.size()]);
+            m_playerV[i].setRnnModelIndex(static_cast<int>(i % models.size()));
         }
     }
 }

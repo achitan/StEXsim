@@ -34,6 +34,12 @@ private:
 	std::vector<double> m_priceM2;
 	size_t m_priceCount = 0;
 	bool m_includeRnnTraders = true;
+	std::vector<std::shared_ptr<const RNNAnalyzer>> m_rnnModels;
+	std::vector<double> m_rnnPriceRing; // Recent prices: [ticker * RNNAnalyzer::kInputWindow + pos]
+	size_t m_rnnRingHead = 0;
+	size_t m_rnnRingCount = 0;
+	std::vector<double> m_rnnForecasts; // Predicted next-day price ratios: [model * tickers + ticker]
+	void updateRnnForecasts();
 	void initFastLookups();
 
 public:

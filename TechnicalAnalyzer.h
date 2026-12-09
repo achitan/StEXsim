@@ -58,6 +58,7 @@ public:
     static constexpr float kReturnClip = 0.20f;
     static constexpr float kReturnScale = 10.0f;
     static constexpr float kOutputScale = 0.05f;
+    static constexpr size_t kInputWindow = 32; // Daily prices an RNN trader's forecast reads
 
     static float clippedReturn(double prevPrice, double currPrice) {
         if (prevPrice <= 0.0) return 0.0f;

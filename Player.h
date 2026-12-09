@@ -22,9 +22,9 @@ private:
     bool m_isBankrupt = false;
 
     SimRandom::Rng m_rng;
-    std::shared_ptr<const RNNAnalyzer> m_rnnModel; // RNN traders do not trade without a model
+    int m_rnnModelIndex = -1; // Row in the market's forecast table; RNN traders do not trade without a model
     std::vector<size_t> m_watchlist;
-    std::vector<double> m_historyRing; // Contiguous ring buffer: [slot * m_ringCap + pos]
+    std::vector<double> m_historyRing; // Momentum traders only. Contiguous ring buffer: [slot * m_ringCap + pos]
     size_t m_ringCap = 0;
     size_t m_ringHead = 0;
     size_t m_ringCount = 0;
@@ -42,7 +42,7 @@ public:
 
     void setRng(SimRandom::Rng rng) { m_rng = rng; }
     SimRandom::Rng& rng() { return m_rng; }
-    void setRnnModel(std::shared_ptr<const RNNAnalyzer> model) { m_rnnModel = std::move(model); }
+    void setRnnModelIndex(int index) { m_rnnModelIndex = index; }
 
     void setCapital(double c);
     double getCapital() const;
@@ -66,12 +66,15 @@ public:
     double getShares(const std::string& tickerName) const;
 
     void addPortofolio(std::string t, double v);
+    // rnnForecasts holds predicted next-day price ratios as [model * tickers.size() + ticker],
+    // or is null while there is too little price history to forecast
     void makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
+        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr,
+        const double* rnnForecasts = nullptr);
     void checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
-    void handleBankruptcy(const std::vector<Ticker>& tickers,
-        std::map<std::string, double>& clearingLedger,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
+    bool isInsolvent(const std::vector<Ticker>& tickers,
+        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
+    void declareBankruptcy(std::map<std::string, double>& clearingLedger);
     bool isBankrupt() const { return m_isBankrupt; }
 };

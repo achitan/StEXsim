@@ -19,7 +19,7 @@ struct RNNTrainingOptions {
     size_t modelCount = 8;
     size_t batches = 3000;
     size_t batchSize = 32;
-    size_t windowSize = 32;         // Matches the RNN trader's price history ring
+    size_t windowSize = RNNAnalyzer::kInputWindow;
     size_t firstLossStep = 4;       // RNN traders need 5 prices before they act
     float learningRate = 0.001f;
     float maxGradientNorm = 1.0f;

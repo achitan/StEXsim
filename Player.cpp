@@ -210,26 +210,27 @@ void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsign
     }
 }
 
-void Player::handleBankruptcy(const std::vector<Ticker>& tickers,
-    std::map<std::string, double>& clearingLedger,
-    const std::unordered_map<std::string, size_t>* tickerIndex) {
+bool Player::isInsolvent(const std::vector<Ticker>& tickers,
+    const std::unordered_map<std::string, size_t>* tickerIndex) const {
     // True O(1) fast path: cannot be insolvent if cash >= 0 and holding no shorts
-    if (m_isBankrupt || (this->m_capital >= 0.0 && this->m_shortCount <= 0)) return;
+    if (m_isBankrupt || (this->m_capital >= 0.0 && this->m_shortCount <= 0)) return false;
 
-    if (this->calculateNetWorth(tickers, tickerIndex) < 0.0) {
-        this->m_isBankrupt = true;
-        for (const auto& holding : this->m_portofolio) {
-            clearingLedger[holding.first] += holding.second; // Longs and shorts stay on the books
-        }
-        this->m_portofolio.clear();
-        this->m_buymap.clear();     // Drop any pending unsubmitted orders
-        this->m_sellmap.clear();
-        this->m_shortCount = 0;
-        this->m_capital = 0.0;
-    }
+    return this->calculateNetWorth(tickers, tickerIndex) < 0.0;
 }
 
-// Fixed 100-Ticker Watchlist & Ring Buffer
+void Player::declareBankruptcy(std::map<std::string, double>& clearingLedger) {
+    this->m_isBankrupt = true;
+    for (const auto& holding : this->m_portofolio) {
+        clearingLedger[holding.first] += holding.second; // Longs and shorts stay on the books
+    }
+    this->m_portofolio.clear();
+    this->m_buymap.clear();     // Drop any pending unsubmitted orders
+    this->m_sellmap.clear();
+    this->m_shortCount = 0;
+    this->m_capital = 0.0;
+}
+
+// Fixed 100-Ticker Watchlist, with a Ring Buffer of Prices for Momentum Traders
 void Player::initWatchlist(size_t totalTickers) {
     if (totalTickers == 0 || !m_watchlist.empty()) return;
 
@@ -250,10 +251,12 @@ void Player::initWatchlist(size_t totalTickers) {
         m_watchlist.push_back((playerHash + k * stride) % totalTickers);
     }
 
-    m_ringCap = (this->m_behaviour == 4) ? 32 : 16;
-    m_historyRing.assign(watchlistSize * m_ringCap, 0.0);
-    m_ringHead = 0;
-    m_ringCount = 0;
+    if (this->m_behaviour == 2) {
+        m_ringCap = 16;
+        m_historyRing.assign(watchlistSize * m_ringCap, 0.0);
+        m_ringHead = 0;
+        m_ringCount = 0;
+    }
 }
 
 void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
@@ -262,6 +265,7 @@ void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
     if (m_watchlist.empty()) {
         this->initWatchlist(tickers.size());
     }
+    if (this->m_behaviour != 2) return;
 
     const size_t wSize = m_watchlist.size();
     for (size_t w = 0; w < wSize; ++w) {
@@ -275,7 +279,7 @@ void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
 
 // Decision Making Engine
 void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay,
-    const std::unordered_map<std::string, size_t>* tickerIndex) {
+    const std::unordered_map<std::string, size_t>* tickerIndex, const double* rnnForecasts) {
     if (m_isBankrupt || tickers.empty()) return;
 
     this->updateWatchlistHistory(tickers);
@@ -456,22 +460,17 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         break;
     }
     case 4: { // RNN TRADER (+-0.5% signal thresholds; trained predictions rarely exceed ~0.6%, round-trip fees are 0.1%)
-        if (!m_rnnModel || this->m_capital <= 100.0 || m_ringCount < 5) break;
+        if (!rnnForecasts || m_rnnModelIndex < 0 || this->m_capital <= 100.0) break;
 
         size_t bestBuyIdx = SIZE_MAX;
         double bestUpside = 1.005;
         size_t bestShortIdx = SIZE_MAX;
         double bestDownside = 0.995;
-        double shortTickerPrice = 0.0;
+        const double* modelForecasts = rnnForecasts + static_cast<size_t>(m_rnnModelIndex) * tickers.size();
 
         const size_t wSize = m_watchlist.size();
         for (size_t w = 0; w < wSize; ++w) {
-            const double* slot = &m_historyRing[w * m_ringCap];
-            double currentPrice = slot[newestPos];
-            if (currentPrice <= 0.0) continue;
-
-            double predictedPrice = m_rnnModel->predictLastRing(slot, m_ringCap, oldestPos, m_ringCount);
-            double predictedRatio = predictedPrice / currentPrice;
+            double predictedRatio = modelForecasts[m_watchlist[w]];
 
             if (predictedRatio > bestUpside) {
                 bestUpside = predictedRatio;
@@ -480,9 +479,10 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             if (predictedRatio < bestDownside) {
                 bestDownside = predictedRatio;
                 bestShortIdx = m_watchlist[w];
-                shortTickerPrice = currentPrice;
             }
         }
+
+        const double shortTickerPrice = (bestShortIdx != SIZE_MAX) ? tickers[bestShortIdx].getPrice() : 0.0;
 
         if (bestBuyIdx != SIZE_MAX && (bestUpside - 1.0) >= (1.0 - bestDownside) && this->m_capital > 200.0) {
             this->addBuyOrder(tickers[bestBuyIdx].getName(), this->m_capital / 4.0, currentDay + 3);
