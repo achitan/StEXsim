@@ -4,7 +4,6 @@
 #include <vector>
 #include <map>
 #include <unordered_map>
-#include <random>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -87,7 +86,7 @@ int main(int argc, char* argv[]) {
 		const auto& startPlayers = market.getPlayers();
 		std::vector<double> initialNetWorths(startPlayers.size(), 0.0);
 		for (size_t i = 0; i < startPlayers.size(); ++i) {
-			initialNetWorths[i] = startPlayers[i].calculateNetWorth(initialTickers, &tickerIndex);
+			initialNetWorths[i] = startPlayers[i].calculateNetWorth(initialTickers, tickerIndex);
 		}
 
 		// 2. Run simulation loop for 365 trading days
@@ -122,11 +121,6 @@ int main(int argc, char* argv[]) {
 		if (targetTickerPrices.size() < 5 && !market.getTickers().empty()) {
 			selectedTickerName = market.getTickers()[0].getName();
 			targetTickerPrices = market.getTickerPriceHisto(selectedTickerName);
-		}
-
-		if (targetTickerPrices.size() < 5) {
-			targetTickerPrices = { 50.0, 51.5, 50.2, 53.0, 52.1, 55.4, 54.0, 57.2, 56.5, 60.0 };
-			selectedTickerName = "DemoTicker";
 		}
 
 		// 4. Calculate Bollinger Bands & Render Price Chart
@@ -172,7 +166,7 @@ int main(int argc, char* argv[]) {
 			if (p.getBehaviour() == 5) continue;
 
 			double initNW = initialNetWorths[i];
-			double finalNW = p.calculateNetWorth(finalTickers, &tickerIndex);
+			double finalNW = p.calculateNetWorth(finalTickers, tickerIndex);
 			double returnPct = (initNW > 0.0) ? ((finalNW - initNW) / initNW) * 100.0 : 0.0;
 
 			retailResults.push_back({ &p, initNW, finalNW, returnPct });

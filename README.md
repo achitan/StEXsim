@@ -212,7 +212,7 @@ Starting holdings can't exceed a ticker's shares outstanding.
 4. Forecast every ticker once per RNN model, then let every player decide and place orders, in parallel.
 5. Match orders on every book.
 6. Find insolvent players in parallel and declare them bankrupt.
-7. Record prices and market statistics.
+7. Record prices.
 
 ### Strategies
 
@@ -287,17 +287,17 @@ Next-day returns are hard to predict, so expect a weak signal. On a held-out yea
 | File | Purpose |
 |---|---|
 | `StockExchangeSim.cpp` | Command line, simulation loop and reports |
-| `Market` | Market setup, daily sequence, dividends, order placement and statistics |
+| `Market` | Market setup, daily sequence, dividends, order placement and price history |
 | `MarketMechanics` | Order books, matching, fees and pre-trade cash and margin checks |
 | `MarketEvent` | Fundamental drift and shocks |
 | `Player` | Strategies, portfolio, margin calls and bankruptcy |
-| `Ticker` | Price, shares outstanding, traded volume and intrinsic value |
+| `Ticker` | Price, shares outstanding and intrinsic value |
 | `RNNTraining` | Training data loading and generation, and model training |
-| `TechnicalAnalyzer` | The RNN model, plus SMA, EMA, RSI, MACD and Bollinger Band calculations |
+| `TechnicalAnalyzer` | The RNN model, plus SMA and Bollinger Band calculations |
 | `ParallelFor.h` | Shared worker thread pool |
 | `SimRandom.h` | Seeded random number streams |
 | `Plotter` | ASCII line charts and histograms |
-| `MarketException.h` | Simulator exception types |
+| `MarketException.h` | Simulator exception type |
 
 ## Reproducibility
 

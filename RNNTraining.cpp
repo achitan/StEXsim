@@ -17,7 +17,7 @@
 #include "MarketException.h"
 
 namespace {
-    constexpr int kHidden = 8;
+    constexpr int kHidden = RNNAnalyzer::kHiddenSize;
     constexpr int kParamCount = kHidden + kHidden * kHidden + kHidden + kHidden + 1;
 
     // Shape of the market used to generate training data

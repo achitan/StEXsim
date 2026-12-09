@@ -39,9 +39,6 @@
     <ClCompile Include="MarketEvent.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MarketException.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="RNNTraining.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

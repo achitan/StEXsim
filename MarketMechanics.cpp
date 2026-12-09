@@ -11,19 +11,11 @@ void MarketMechanics::initBooks(size_t numTickers) {
     m_rotationOffset = 0;
 }
 
-void MarketMechanics::setMarketPace(long long pace) {
-    this->m_marketPace = pace;
-}
-
-long long MarketMechanics::getMarketPace() const {
-    return this->m_marketPace;
-}
-
 void MarketMechanics::addOrder(size_t tickerIdx, double price, long long quantity, bool isBuy,
     size_t playerIdx, unsigned int expiryDay) {
     if (tickerIdx >= m_bidBooks.size() || quantity <= 0 || price <= 0.0) return;
 
-    Order ord{ m_nextOrderId++, playerIdx, price, quantity, isBuy, expiryDay };
+    Order ord{ m_nextOrderId++, playerIdx, price, quantity, expiryDay };
     if (isBuy) {
         auto& bids = m_bidBooks[tickerIdx];
         bids.push_back(ord);
@@ -59,7 +51,7 @@ void MarketMechanics::purgeExpiredAndBankrupt(size_t tIdx, const std::vector<Pla
 }
 
 void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay,
-    const std::unordered_map<std::string, size_t>* tickerIndex) {
+    const std::unordered_map<std::string, size_t>& tickerIndex) {
     const size_t numTickers = std::min(tickers.size(), m_bidBooks.size());
     if (numTickers == 0) return;
 
@@ -208,7 +200,6 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 double sellerProceeds = grossValue * (1.0 - feeRate);
                 double qtyDouble = static_cast<double>(tradeQty);
 
-                ticker.emitVolume(tradeQty, executionPrice);
                 ticker.setPrice(executionPrice);
 
                 buyer.setCapital(buyer.getCapital() - buyerCost);

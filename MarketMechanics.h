@@ -3,7 +3,6 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <algorithm>
 #include "Ticker.h"
 #include "Player.h"
 
@@ -12,7 +11,6 @@ struct Order {
     size_t playerIdx;
     double price;
     long long quantity;
-    bool isBuy;
     unsigned int expiryDay;
 };
 
@@ -46,11 +44,9 @@ public:
     MarketMechanics(long long marketPace);
 
     void initBooks(size_t numTickers);
-    void setMarketPace(long long pace);
-    long long getMarketPace() const;
 
     void addOrder(size_t tickerIdx, double price, long long quantity, bool isBuy,
         size_t playerIdx, unsigned int expiryDay);
     void processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
+        const std::unordered_map<std::string, size_t>& tickerIndex);
 };

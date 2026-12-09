@@ -2,37 +2,18 @@
 #include "MarketEvent.h"
 #include "ParallelFor.h"
 
+#include <algorithm>
+#include <cmath>
+#include <random>
+
 Market::Market(long long n, long m, bool includeRnnTraders)
     : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)),
     m_includeRnnTraders(includeRnnTraders) {
-    this->m_playerV.clear();
-    this->m_tickerV.clear();
     MarketEvent::resetCooldowns();
     this->createTickers(n);
     this->createPlayers(m);
     this->initFastLookups();
     this->recordMarket();
-    this->updateIndeces();
-}
-
-Market::Market(std::vector<Ticker> ts, std::vector<Player> ps)
-    : m_mechanics(std::max<long long>(5000, static_cast<long long>(ps.size()) * 2)) {
-    this->m_playerV.clear();
-    this->m_tickerV.clear();
-    MarketEvent::resetCooldowns();
-    this->m_playerV = ps;
-    this->m_tickerV = ts;
-    this->initFastLookups();
-    this->recordMarket();
-    this->updateIndeces();
-}
-
-Market::Market(std::vector<Ticker> ts) : m_mechanics(10000) {
-    this->m_tickerV.clear();
-    this->m_playerV.clear();
-    MarketEvent::resetCooldowns();
-    this->m_tickerV = ts;
-    this->initFastLookups();
 }
 
 void Market::createTickers(long long n) {
@@ -221,20 +202,20 @@ void Market::updateMarket() {
     constexpr size_t playersPerBlock = 256;
     parallelBlocks(m_playerV.size(), playersPerBlock, [this](size_t, size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
-            m_playerV[i].checkAndHandleMarginCall(m_tickerV, date, &m_tickerIndex);
+            m_playerV[i].checkAndHandleMarginCall(m_tickerV, date, m_tickerIndex);
         }
     });
 
     // 3. Exogenous fundamental drift/events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
     this->placeOrders();
-    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date, &this->m_tickerIndex);
+    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date, this->m_tickerIndex);
 
     // 4. Declare bankruptcy for anyone still insolvent AFTER settlement
     std::vector<char> insolvent(m_playerV.size(), 0);
     parallelBlocks(m_playerV.size(), playersPerBlock, [&](size_t, size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
-            insolvent[i] = m_playerV[i].isInsolvent(m_tickerV, &m_tickerIndex) ? 1 : 0;
+            insolvent[i] = m_playerV[i].isInsolvent(m_tickerV, m_tickerIndex) ? 1 : 0;
         }
     });
     for (size_t i = 0; i < m_playerV.size(); ++i) {
@@ -243,31 +224,6 @@ void Market::updateMarket() {
 
     ++date;
     this->recordMarket();
-    this->updateIndeces();
-}
-
-void Market::fulfillOrders() {
-    for (auto& p : this->m_playerV) {
-        auto buyOrders = p.getBuyOrders(); // Local mutable copy
-        for (auto& o : buyOrders) {
-            for (auto& t : this->m_tickerV) {
-                if (t.getName().compare(o.first) == 0) {
-                    long long STB = static_cast<long long>(std::floor(o.second.first / t.getPrice()));
-                    bool buyingMaxStock = (STB >= (t.getVolume() / 5));
-                    if (buyingMaxStock) {
-                        STB = t.getVolume() / 3;
-                        p.setCapital(p.getCapital() + (o.second.first - static_cast<double>(STB) * t.getPrice()));
-                        o.second.first = static_cast<double>(STB) * t.getPrice();
-                    }
-                    p.addPortofolio(o.first, static_cast<double>(STB));
-                    double diff = o.second.first - static_cast<double>(STB) * t.getPrice();
-                    p.setCapital(p.getCapital() + diff);
-                    p.deleteBuyOrder(o.first);
-                    t.setPrice((static_cast<double>(t.getCapitalization()) + static_cast<double>(STB) * t.getPrice()) / static_cast<double>(t.getVolume()));
-                }
-            }
-        }
-    }
 }
 
 void Market::updateRnnForecasts() {
@@ -326,7 +282,7 @@ void Market::placeOrders() {
         for (size_t j = startIdx; j < endIdx; ++j) {
             auto& p = m_playerV[j];
             auto& re = p.rng();
-            p.makeDecision(this->m_tickerV, date, &this->m_tickerIndex, rnnForecasts);
+            p.makeDecision(this->m_tickerV, date, this->m_tickerIndex, rnnForecasts);
             const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
 
             const auto& buyOrders = p.getBuyOrders();
@@ -391,8 +347,7 @@ void Market::placeOrders() {
                 }
             }
 
-            p.deleteBuyOrder("*");
-            p.deleteSellOrder("*");
+            p.clearOrders();
         }
     });
 
@@ -405,96 +360,9 @@ void Market::placeOrders() {
 }
 
 void Market::recordMarket() {
-    ++m_priceCount;
-    const double invN = 1.0 / static_cast<double>(m_priceCount);
-
-    for (size_t i = 0; i < this->m_tickerV.size(); ++i) {
-        double price = this->m_tickerV[i].getPrice();
-        this->m_priceHistory[this->m_tickerV[i].getName()].push_back(price);
-
-        // Incremental Welford update for O(1) daily volatility
-        double delta = price - m_priceMean[i];
-        m_priceMean[i] += delta * invN;
-        double delta2 = price - m_priceMean[i];
-        m_priceM2[i] += delta * delta2;
+    for (const auto& ticker : this->m_tickerV) {
+        this->m_priceHistory[ticker.getName()].push_back(ticker.getPrice());
     }
-}
-
-unsigned int Market::getDate() {
-    return this->date;
-}
-
-double getStdDev(const std::vector<double>& in) {
-    if (in.empty()) return 0.0;
-    double n = static_cast<double>(in.size());
-    double sumV = 0.;
-    for (double val : in) {
-        sumV += val;
-    }
-    double miu = sumV / n;
-    sumV = 0.;
-    for (double val : in) {
-        sumV += std::pow(val - miu, 2.);
-    }
-    return std::sqrt(sumV / n);
-}
-
-void Market::updateIndeces() {
-    if (this->m_tickerV.empty()) return;
-
-    int perc = static_cast<int>(std::ceil(static_cast<double>(this->m_tickerV.size()) / 100.));
-    if (perc <= 0) perc = 1;
-    if (static_cast<size_t>(perc) > this->m_tickerV.size()) {
-        perc = static_cast<int>(this->m_tickerV.size());
-    }
-
-    // 1. Mean price of top 1% tickers by capitalization (without reordering m_tickerV)
-    std::vector<std::pair<long long, double>> capAndPrice;
-    capAndPrice.reserve(this->m_tickerV.size());
-    for (const auto& t : this->m_tickerV) {
-        capAndPrice.emplace_back(t.getCapitalization(), t.getPrice());
-    }
-    std::nth_element(capAndPrice.begin(), capAndPrice.begin() + perc, capAndPrice.end(),
-        [](const auto& a, const auto& b) { return a.first > b.first; });
-
-    double sumPrices = 0.;
-    for (int i = 0; i < perc; ++i) {
-        sumPrices += capAndPrice[i].second;
-    }
-    this->m_percCap.push_back(sumPrices / static_cast<double>(perc));
-
-    // 2. Mean price of top 1% tickers by price (without reordering m_tickerV)
-    std::vector<double> currentPrices;
-    currentPrices.reserve(this->m_tickerV.size());
-    for (const auto& t : this->m_tickerV) {
-        currentPrices.push_back(t.getPrice());
-    }
-    std::nth_element(currentPrices.begin(), currentPrices.begin() + perc, currentPrices.end(),
-        [](double a, double b) { return a > b; });
-
-    sumPrices = 0.;
-    for (int i = 0; i < perc; ++i) {
-        sumPrices += currentPrices[i];
-    }
-    this->m_percPrice.push_back(sumPrices / static_cast<double>(perc));
-
-    // 3. Volatility (O(N) using Welford accumulators instead of O(N * D))
-    double sumStdDev = 0.0;
-    if (m_priceCount > 0 && !m_tickerV.empty()) {
-        const double invN = 1.0 / static_cast<double>(m_priceCount);
-        for (size_t i = 0; i < m_tickerV.size(); ++i) {
-            sumStdDev += std::sqrt(m_priceM2[i] * invN);
-        }
-        this->m_volatility.push_back(sumStdDev / static_cast<double>(m_tickerV.size()));
-    }
-
-    // 4. Coherence
-    std::vector<double> caps;
-    caps.reserve(this->m_tickerV.size());
-    for (const auto& t : this->m_tickerV) {
-        caps.push_back(static_cast<double>(t.getCapitalization()));
-    }
-    this->m_coherence.push_back(getStdDev(caps));
 }
 
 const std::vector<Player>& Market::getPlayers() const {
@@ -509,26 +377,6 @@ const std::map<std::string, double>& Market::getClearingLedger() const {
     return this->m_clearingLedger;
 }
 
-std::vector<double> Market::getVolatility() {
-    return this->m_volatility;
-}
-
-std::vector<double> Market::getCoherence() {
-    return this->m_coherence;
-}
-
-std::vector<double> Market::getpercPrice() {
-    return this->m_percPrice;
-}
-
-std::vector<double> Market::getpercCap() {
-    return this->m_percCap;
-}
-
-void Market::readMarket(Player p) {
-
-}
-
 std::vector<double> Market::getTickerPriceHisto(std::string t) {
     return this->m_priceHistory[t];
 }
@@ -540,9 +388,6 @@ void Market::initFastLookups() {
         m_tickerIndex[m_tickerV[i].getName()] = i;
     }
     m_mechanics.initBooks(m_tickerV.size());
-    m_priceMean.assign(m_tickerV.size(), 0.0);
-    m_priceM2.assign(m_tickerV.size(), 0.0);
-    m_priceCount = 0;
     m_rnnPriceRing.assign(m_tickerV.size() * RNNAnalyzer::kInputWindow, 0.0);
     m_rnnRingHead = 0;
     m_rnnRingCount = 0;

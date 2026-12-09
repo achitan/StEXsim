@@ -1,13 +1,10 @@
 #pragma once
 
-#include <iostream>
 #include <string>
 #include <vector>
 #include <map>
 #include <unordered_map>
-#include <memory>
 #include "Ticker.h"
-#include "TechnicalAnalyzer.h"
 #include "SimRandom.h"
 
 class Player {
@@ -33,9 +30,7 @@ private:
     void updateWatchlistHistory(const std::vector<Ticker>& tickers);
 
 public:
-    Player(std::string n);
     Player(std::string n, double c);
-    Player(std::string n, double c, int b);
 
     void setBehaviour(int b);
     int getBehaviour() const;
@@ -51,14 +46,12 @@ public:
     void addBuyOrder(std::string t, double c, unsigned int d);
     void addSellOrder(const std::string& tickerName, double quantity, unsigned int targetDay);
 
-    void deleteSellOrder(std::string t);
-    void deleteBuyOrder(std::string t);
-    void showOrders();
+    void clearOrders();
 
     double calculateNetWorth(const std::vector<Ticker>& tickers,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
+        const std::unordered_map<std::string, size_t>& tickerIndex) const;
     double calculateShortExposure(const std::vector<Ticker>& tickers,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
+        const std::unordered_map<std::string, size_t>& tickerIndex) const;
 
     const std::map<std::string, std::pair<double, int>>& getBuyOrders() const;
     const std::map<std::string, std::pair<double, int>>& getSellOrders() const;
@@ -69,12 +62,12 @@ public:
     // rnnForecasts holds predicted next-day price ratios as [model * tickers.size() + ticker],
     // or is null while there is too little price history to forecast
     void makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr,
-        const double* rnnForecasts = nullptr);
+        const std::unordered_map<std::string, size_t>& tickerIndex,
+        const double* rnnForecasts);
     void checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
+        const std::unordered_map<std::string, size_t>& tickerIndex);
     bool isInsolvent(const std::vector<Ticker>& tickers,
-        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
+        const std::unordered_map<std::string, size_t>& tickerIndex) const;
     void declareBankruptcy(std::map<std::string, double>& clearingLedger);
     bool isBankrupt() const { return m_isBankrupt; }
 };

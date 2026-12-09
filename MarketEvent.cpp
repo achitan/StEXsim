@@ -1,11 +1,9 @@
 #include "MarketEvent.h"
 #include <random>
 #include <algorithm>
-#include <iostream>
 
 SimRandom::Rng MarketEvent::m_rng;
 std::unordered_map<std::string, unsigned int> MarketEvent::m_lastEventDay;
-std::map<unsigned int, std::vector<std::pair<std::string, double>>> MarketEvent::m_dailyEvents;
 
 void MarketEvent::processEvents(std::vector<Ticker>& tickers, unsigned int currentDay) {
     auto& re = m_rng;
@@ -46,22 +44,10 @@ void MarketEvent::processEvents(std::vector<Ticker>& tickers, unsigned int curre
 
         ticker.setPrice(newPrice);
         m_lastEventDay[tName] = currentDay;
-        m_dailyEvents[currentDay].push_back({ tName, impactFactor });
-
-        //std::cout << "[MARKET EVENT] Day " << currentDay
-        //    << " | Shock on Ticker [" << tName
-        //    << "] -> Fundamental changed by " << (impactFactor * 100.0)
-        //    << "% (New Price: " << newPrice
-        //    << ", Intrinsic: " << ticker.getIntrinsicValue() << ")" << std::endl;
     }
-}
-
-const std::map<unsigned int, std::vector<std::pair<std::string, double>>>& MarketEvent::getMarketEvents() {
-    return m_dailyEvents;
 }
 
 void MarketEvent::resetCooldowns() {
     m_rng = SimRandom::stream(SimRandom::kEventStream);
     m_lastEventDay.clear();
-    m_dailyEvents.clear();
 }

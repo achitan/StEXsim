@@ -1,5 +1,4 @@
 #include "Player.h"
-#include <iostream>
 #include <random>
 #include <algorithm>
 #include <cmath>
@@ -8,14 +7,8 @@
 #include <numeric>
 
 // Constructors
-Player::Player(std::string n)
-    : m_name(n), m_capital(0.0), m_behaviour(1) {}
-
 Player::Player(std::string n, double c)
     : m_name(n), m_capital(c), m_behaviour(1) {}
-
-Player::Player(std::string n, double c, int b)
-    : m_name(n), m_capital(c), m_behaviour(b) {}
 
 // Getters & Setters
 std::string Player::getName() const {
@@ -68,22 +61,9 @@ void Player::addSellOrder(const std::string& tickerName, double quantity, unsign
     this->m_sellmap[tickerName].second = static_cast<int>(targetDay);
 }
 
-void Player::deleteBuyOrder(std::string t) {
-    if (t == "*") {
-        this->m_buymap.clear();
-    }
-    else {
-        this->m_buymap.erase(t);
-    }
-}
-
-void Player::deleteSellOrder(std::string t) {
-    if (t == "*") {
-        this->m_sellmap.clear();
-    }
-    else {
-        this->m_sellmap.erase(t);
-    }
+void Player::clearOrders() {
+    this->m_buymap.clear();
+    this->m_sellmap.clear();
 }
 
 const std::map<std::string, std::pair<double, int>>& Player::getBuyOrders() const {
@@ -94,82 +74,45 @@ const std::map<std::string, std::pair<double, int>>& Player::getSellOrders() con
     return this->m_sellmap;
 }
 
-void Player::showOrders() {
-    std::cout << "=====BUY ORDERS FOR " << this->m_name << "=====" << std::endl;
-    for (const auto& ord : this->m_buymap) {
-        std::cout << ord.first << " for $" << ord.second.first << std::endl;
-    }
-    std::cout << "=====SELL ORDERS FOR " << this->m_name << "=====" << std::endl;
-    for (const auto& ord : this->m_sellmap) {
-        std::cout << ord.first << " for " << ord.second.first << " shares." << std::endl;
-    }
-}
-
 // Valuation, Margin Calls & Bankruptcy
 double Player::calculateNetWorth(const std::vector<Ticker>& tickers,
-    const std::unordered_map<std::string, size_t>* tickerIndex) const {
+    const std::unordered_map<std::string, size_t>& tickerIndex) const {
     double total = this->m_capital;
     for (const auto& holding : this->m_portofolio) {
         if (holding.second == 0.0) continue;
-        if (tickerIndex) {
-            auto idxIt = tickerIndex->find(holding.first);
-            if (idxIt != tickerIndex->end()) {
-                total += holding.second * tickers[idxIt->second].getPrice();
-            }
-        }
-        else {
-            auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
-                return t.getName() == holding.first;
-                });
-            if (it != tickers.end()) {
-                total += holding.second * it->getPrice();
-            }
+        auto idxIt = tickerIndex.find(holding.first);
+        if (idxIt != tickerIndex.end()) {
+            total += holding.second * tickers[idxIt->second].getPrice();
         }
     }
     return total;
 }
 
 double Player::calculateShortExposure(const std::vector<Ticker>& tickers,
-    const std::unordered_map<std::string, size_t>* tickerIndex) const {
+    const std::unordered_map<std::string, size_t>& tickerIndex) const {
     if (m_shortCount <= 0) return 0.0;
 
     double exposure = 0.0;
     for (const auto& holding : this->m_portofolio) {
         if (holding.second >= 0.0) continue;
-        if (tickerIndex) {
-            auto idxIt = tickerIndex->find(holding.first);
-            if (idxIt != tickerIndex->end()) {
-                exposure -= holding.second * tickers[idxIt->second].getPrice();
-            }
-        }
-        else {
-            auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
-                return t.getName() == holding.first;
-                });
-            if (it != tickers.end()) {
-                exposure -= holding.second * it->getPrice();
-            }
+        auto idxIt = tickerIndex.find(holding.first);
+        if (idxIt != tickerIndex.end()) {
+            exposure -= holding.second * tickers[idxIt->second].getPrice();
         }
     }
     return exposure;
 }
 
 void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
-    const std::unordered_map<std::string, size_t>* tickerIndex) {
+    const std::unordered_map<std::string, size_t>& tickerIndex) {
     if (m_isBankrupt || (m_shortCount <= 0 && m_capital >= 0.0)) return;
 
     double currentNetWorth = this->calculateNetWorth(tickers, tickerIndex);
     double shortExposure = this->calculateShortExposure(tickers, tickerIndex);
 
     auto getPrice = [&](const std::string& name) -> double {
-        if (tickerIndex) {
-            auto idxIt = tickerIndex->find(name);
-            return (idxIt != tickerIndex->end()) ? tickers[idxIt->second].getPrice() : 0.0;
-        }
-        auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
-            return t.getName() == name;
-            });
-        return (it != tickers.end()) ? it->getPrice() : 0.0;
+        auto idxIt = tickerIndex.find(name);
+        return (idxIt != tickerIndex.end()) ? tickers[idxIt->second].getPrice() : 0.0;
         };
 
     // Trigger margin call BEFORE net worth hits zero (25% maintenance margin)
@@ -211,7 +154,7 @@ void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsign
 }
 
 bool Player::isInsolvent(const std::vector<Ticker>& tickers,
-    const std::unordered_map<std::string, size_t>* tickerIndex) const {
+    const std::unordered_map<std::string, size_t>& tickerIndex) const {
     // True O(1) fast path: cannot be insolvent if cash >= 0 and holding no shorts
     if (m_isBankrupt || (this->m_capital >= 0.0 && this->m_shortCount <= 0)) return false;
 
@@ -279,7 +222,7 @@ void Player::updateWatchlistHistory(const std::vector<Ticker>& tickers) {
 
 // Decision Making Engine
 void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int currentDay,
-    const std::unordered_map<std::string, size_t>* tickerIndex, const double* rnnForecasts) {
+    const std::unordered_map<std::string, size_t>& tickerIndex, const double* rnnForecasts) {
     if (m_isBankrupt || tickers.empty()) return;
 
     this->updateWatchlistHistory(tickers);
@@ -316,9 +259,6 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
     }
 
-    const size_t newestPos = (m_ringCap > 0) ? ((m_ringHead + m_ringCap - 1) % m_ringCap) : 0;
-    const size_t oldestPos = (m_ringCount == m_ringCap) ? m_ringHead : 0;
-
     // 2. Behavioral Typology Strategies
     switch (this->m_behaviour) {
     case 1: { // NOISE / RETAIL TRADER
@@ -346,6 +286,8 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     case 2: { // MOMENTUM TRADER
         if (this->m_capital <= 500.0 || m_ringCount < 3) break;
 
+        const size_t newestPos = (m_ringHead + m_ringCap - 1) % m_ringCap;
+        const size_t oldestPos = (m_ringCount == m_ringCap) ? m_ringHead : 0;
         size_t bestIdx = SIZE_MAX;
         double bestGainRatio = 1.005;
         const size_t wSize = m_watchlist.size();
@@ -377,32 +319,16 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             double highestValuation = 1.30;
             double ownedToSell = 0.0;
 
-            if (tickerIndex) {
-                for (const auto& holding : this->m_portofolio) {
-                    if (holding.second < 2.0) continue;
-                    auto idxIt = tickerIndex->find(holding.first);
-                    if (idxIt == tickerIndex->end()) continue;
+            for (const auto& holding : this->m_portofolio) {
+                if (holding.second < 2.0) continue;
+                auto idxIt = tickerIndex.find(holding.first);
+                if (idxIt == tickerIndex.end()) continue;
 
-                    double valRatio = tickers[idxIt->second].getValuationRatio();
-                    if (valRatio > highestValuation) {
-                        highestValuation = valRatio;
-                        bestSellIdx = idxIt->second;
-                        ownedToSell = holding.second;
-                    }
-                }
-            }
-            else {
-                for (size_t w = 0; w < wSize; ++w) {
-                    size_t tIdx = m_watchlist[w];
-                    double valRatio = tickers[tIdx].getValuationRatio();
-                    if (valRatio > highestValuation) {
-                        double shares = this->getShares(tickers[tIdx].getName());
-                        if (shares >= 2.0) {
-                            highestValuation = valRatio;
-                            bestSellIdx = tIdx;
-                            ownedToSell = shares;
-                        }
-                    }
+                double valRatio = tickers[idxIt->second].getValuationRatio();
+                if (valRatio > highestValuation) {
+                    highestValuation = valRatio;
+                    bestSellIdx = idxIt->second;
+                    ownedToSell = holding.second;
                 }
             }
 
