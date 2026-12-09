@@ -15,7 +15,7 @@ A default run has 10,000 players, takes about 6 to 7 seconds in a Release build,
 
 ## Results from one run
 
-Everything in this section comes from a single run with `--seed 42`.
+Everything in this section comes from a single run with `--seed 42` on Windows. The same seed gives different numbers on Linux; see [Reproducibility](#reproducibility).
 
 ### Top 3 players
 
@@ -169,7 +169,31 @@ These ranges cover seeds 42 to 46:
 
 ## Quick start
 
-You need Visual Studio 2026 (version 18) with the **Desktop development with C++** workload, which provides the `v145` toolset. The project has only been built and run on Windows.
+The simulator runs in a terminal on both Windows and Linux. Its charts and reports are plain text, so it also works over SSH and on servers with no desktop.
+
+### Ubuntu
+
+You need a C++20 compiler and Git. This has been tested on Ubuntu 26.04 with g++ 15.2, running under WSL. Older releases may work, but the compiler must support `std::jthread`.
+
+```bash
+sudo apt update
+sudo apt install build-essential git
+```
+
+Build and run from the repository folder:
+
+```bash
+git clone https://github.com/achitan/StEXsim.git
+cd StEXsim
+g++ -std=c++20 -O2 -pthread *.cpp -o StockExchangeSim
+./StockExchangeSim --seed 42
+```
+
+The program looks for `rnn_training_data.csv` in the current folder and then next to the executable. A run takes about 6 seconds in the test setup above.
+
+### Windows
+
+You need Visual Studio 2026 (version 18) with the **Desktop development with C++** workload, which provides the `v145` toolset.
 
 Open `StockExchangeSim.slnx`, select **Release | x64**, and run it. To build from a Developer PowerShell instead:
 
@@ -276,9 +300,15 @@ The generating market has **no RNN traders**, so the data reflects a market from
 
 Regenerate the file after changing market behaviour. It takes about a minute, and writes to the current folder unless you pass `--training-data`:
 
+```bash
+./StockExchangeSim --generate-training-data
+```
+
 ```powershell
 .\x64\Release\StockExchangeSim.exe --generate-training-data
 ```
+
+The committed file was generated on Windows, and a file generated on Linux has different contents. The simulator can train on either.
 
 Next-day returns are hard to predict, so expect a weak signal. On a held-out year with the current data, the ensemble's R² was 0.012 and its sign accuracy 58.9%, against 57.5% for always predicting a rise.
 
@@ -301,7 +331,9 @@ Next-day returns are hard to predict, so expect a weak signal. On a held-out yea
 
 ## Reproducibility
 
-All randomness comes from streams derived from one seed, with a separate stream per player, so results shouldn't depend on the number of threads. The same seed has given identical results across repeated runs and between Debug and Release builds on the same machine. Different compilers or standard libraries may produce different results, and other machines haven't been compared.
+All randomness comes from streams derived from one seed, with a separate stream per player, so results shouldn't depend on the number of threads. The same seed has given identical results across repeated runs and between Debug and Release builds on the same machine. The same is true on Linux with g++, where repeated runs also match.
+
+Results don't match between Windows and Linux for the same seed, because the two standard libraries implement random distributions and string hashing differently. Summary results stay similar: on seed 42, the median Value return is 24.38% on Windows and 25.56% on Linux. Other machines haven't been compared.
 
 ## Known limitations
 
