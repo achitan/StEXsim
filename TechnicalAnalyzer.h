@@ -5,6 +5,9 @@
 #include <numeric>
 #include <algorithm>
 #include <random>
+#include <cstdint>
+
+#include "SimRandom.h"
 
 struct BollingerBands {
     std::vector<double> upperBand;
@@ -31,6 +34,8 @@ public:
 };
 
 class RNNAnalyzer {
+    friend class RNNTrainer;
+
 private:
     int m_inputSize;
     int m_hiddenSize;
@@ -49,10 +54,21 @@ private:
     }
 
 public:
-    RNNAnalyzer(int inputSize = 1, int hiddenSize = 8)
+    // Shared by training and prediction: returns are clipped so one shock or bubble day cannot dominate
+    static constexpr float kReturnClip = 0.20f;
+    static constexpr float kReturnScale = 10.0f;
+    static constexpr float kOutputScale = 0.05f;
+
+    static float clippedReturn(double prevPrice, double currPrice) {
+        if (prevPrice <= 0.0) return 0.0f;
+        return std::clamp(static_cast<float>((currPrice - prevPrice) / prevPrice), -kReturnClip, kReturnClip);
+    }
+
+    // Random initial weights; RNNTrainer turns them into a trained model
+    explicit RNNAnalyzer(std::uint64_t seed, int inputSize = 1, int hiddenSize = 8)
         : m_inputSize(inputSize), m_hiddenSize(hiddenSize), m_by(0.0f) {
 
-        thread_local std::mt19937 rng(std::random_device{}());
+        SimRandom::Rng rng(seed);
         std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
 
         m_Wxh.resize(m_hiddenSize * m_inputSize);
@@ -77,19 +93,14 @@ public:
             size_t pos = startPos;
             double prevPrice = ring[pos];
             double lastPrice = prevPrice;
-            float lastRet = 0.0f;
 
             for (size_t i = 0; i < count; ++i) {
                 double currPrice = ring[pos];
-                float ret = 0.0f;
-                if (i > 0 && prevPrice > 0.0) {
-                    ret = static_cast<float>((currPrice - prevPrice) / prevPrice);
-                }
+                float ret = (i > 0) ? clippedReturn(prevPrice, currPrice) : 0.0f;
                 prevPrice = currPrice;
                 lastPrice = currPrice;
-                lastRet = ret;
 
-                const float scaledRet = ret * 10.0f;
+                const float scaledRet = ret * kReturnScale;
                 for (int j = 0; j < 8; ++j) {
                     const float* row = &m_Whh[j * 8];
                     float sum = m_bh[j] + m_Wxh[j * m_inputSize] * scaledRet
@@ -104,7 +115,7 @@ public:
 
             float y_pred = m_by;
             for (int j = 0; j < 8; ++j) y_pred += m_Why[j] * h[j];
-            return lastPrice * (1.0 + (y_pred * 0.05) + (lastRet * 0.5));
+            return lastPrice * (1.0 + y_pred * kOutputScale);
         }
 
         // Fallback for non-8 hidden sizes
@@ -127,11 +138,8 @@ public:
         std::vector<float> next_h(m_hiddenSize, 0.0f);
 
         for (size_t i = 0; i < prices.size(); ++i) {
-            float ret = 0.0f;
-            if (i > 0 && prices[i - 1] > 0.0) {
-                ret = static_cast<float>((prices[i] - prices[i - 1]) / prices[i - 1]);
-            }
-            const float scaledRet = ret * 10.0f;
+            float ret = (i > 0) ? clippedReturn(prices[i - 1], prices[i]) : 0.0f;
+            const float scaledRet = ret * kReturnScale;
 
             for (int j = 0; j < m_hiddenSize; ++j) {
                 float sum = m_bh[j] + m_Wxh[j * m_inputSize] * scaledRet;
@@ -145,7 +153,7 @@ public:
 
             float y_pred = m_by;
             for (int j = 0; j < m_hiddenSize; ++j) y_pred += m_Why[j] * h[j];
-            predictions.push_back(prices[i] * (1.0 + (y_pred * 0.05) + (ret * 0.5)));
+            predictions.push_back(prices[i] * (1.0 + y_pred * kOutputScale));
         }
         return predictions;
     }

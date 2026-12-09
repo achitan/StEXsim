@@ -146,6 +146,7 @@
     <ClCompile Include="MarketMechanics.cpp" />
     <ClCompile Include="Player.cpp" />
     <ClCompile Include="Plotter.cpp" />
+    <ClCompile Include="RNNTraining.cpp" />
     <ClCompile Include="StockExchangeSim.cpp" />
     <ClCompile Include="TechnicalAnalyzer.cpp" />
     <ClCompile Include="Ticker.cpp" />
@@ -157,8 +158,15 @@
     <ClInclude Include="MarketMechanics.h" />
     <ClInclude Include="Player.h" />
     <ClInclude Include="Plotter.h" />
+    <ClInclude Include="RNNTraining.h" />
+    <ClInclude Include="SimRandom.h" />
     <ClInclude Include="TechnicalAnalyzer.h" />
     <ClInclude Include="Ticker.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <CopyFileToFolders Include="rnn_training_data.csv">
+      <DestinationFolders>$(OutDir)</DestinationFolders>
+    </CopyFileToFolders>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

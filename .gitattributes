@@ -3,6 +3,9 @@
 ###############################################################################
 * text=auto
 
+# Generated training data: keep LF on every platform and hide it from text diffs
+rnn_training_data.csv text eol=lf -diff
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

@@ -1,8 +1,9 @@
 #include "Market.h"
 #include "MarketEvent.h"
 
-Market::Market(long long n, long m)
-    : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)) {
+Market::Market(long long n, long m, bool includeRnnTraders)
+    : m_mechanics(std::max<long long>(5000, static_cast<long long>(m) * 2)),
+    m_includeRnnTraders(includeRnnTraders) {
     this->m_playerV.clear();
     this->m_tickerV.clear();
     MarketEvent::resetCooldowns();
@@ -34,17 +35,25 @@ Market::Market(std::vector<Ticker> ts) : m_mechanics(10000) {
 }
 
 void Market::createTickers(long long n) {
-    std::vector<std::string> ticks(static_cast<size_t>(n));
-    std::random_device rd;
-    std::default_random_engine re(rd());
+    const size_t targetCount = (n > 0) ? static_cast<size_t>(n) : 0;
+    std::vector<std::string> ticks;
+    ticks.reserve(targetCount);
+    auto re = SimRandom::stream(SimRandom::kTickerStream);
     std::uniform_int_distribution<short> r_char(65, 90);
-    for (auto& t : ticks) {
-        t = static_cast<char>(r_char(re));
-        t += static_cast<char>(r_char(re));
-        t += static_cast<char>(r_char(re));
+
+    // Names start at 3 letters; each round replaces the duplicates with names one letter longer
+    for (size_t letters = 3; ticks.size() < targetCount; ++letters) {
+        const size_t missing = targetCount - ticks.size();
+        for (size_t k = 0; k < missing; ++k) {
+            std::string name(letters, ' ');
+            for (auto& c : name) {
+                c = static_cast<char>(r_char(re));
+            }
+            ticks.push_back(std::move(name));
+        }
+        std::sort(ticks.begin(), ticks.end());
+        ticks.erase(std::unique(ticks.begin(), ticks.end()), ticks.end());
     }
-    std::sort(ticks.begin(), ticks.end());
-    ticks.erase(std::unique(ticks.begin(), ticks.end()), ticks.end());
     std::vector<long long> volumes(ticks.size());
     std::vector<double> prices(ticks.size());
     std::uniform_int_distribution<long long> r_longlong(100'000, 1'000'000);
@@ -76,12 +85,11 @@ void Market::createPlayers(long m) {
 
     this->m_playerV.reserve(this->m_playerV.size() + numPlayers);
 
-    std::random_device rd;
-    std::mt19937 re(rd());
+    auto re = SimRandom::stream(SimRandom::kPlayerSetupStream);
 
     std::uniform_int_distribution<long long> r_retailWealth(1'000, 1'000'000);       // Retail Day-0 total wealth
     std::uniform_int_distribution<long long> r_ibWealth(50'000'000, 200'000'000);    // Investment Bank Day-0 total wealth
-    std::uniform_int_distribution<int> r_behavior(1, 4);                             // Retail typologies 1..4
+    std::uniform_int_distribution<int> r_behavior(1, m_includeRnnTraders ? 4 : 3);   // Retail typologies; 4 is RNN
     std::uniform_real_distribution<double> distEquityRatio(0.40, 0.60);              // Balanced ~50/50 cash vs equity
     std::uniform_int_distribution<size_t> distTick(0, numTickers > 0 ? numTickers - 1 : 0);
 
@@ -280,12 +288,12 @@ void Market::placeOrders() {
             if (startIdx >= endIdx) break;
 
             threads.emplace_back([this, startIdx, endIdx, &localOrders = threadOrders[i]]() {
-                thread_local std::mt19937 re(std::random_device{}());
                 std::uniform_real_distribution<double> priceVariance(-0.03, 0.03);
                 localOrders.reserve(endIdx - startIdx);
 
                 for (size_t j = startIdx; j < endIdx; ++j) {
                     auto& p = m_playerV[j];
+                    auto& re = p.rng();
                     p.makeDecision(this->m_tickerV, date, &this->m_tickerIndex);
                     const bool isFundamentalTrader = (p.getBehaviour() == 3 || p.getBehaviour() == 5);
 
@@ -505,4 +513,17 @@ void Market::initFastLookups() {
     m_priceMean.assign(m_tickerV.size(), 0.0);
     m_priceM2.assign(m_tickerV.size(), 0.0);
     m_priceCount = 0;
+    date = 0; // Each market starts its own calendar
+    for (size_t i = 0; i < m_playerV.size(); ++i) {
+        m_playerV[i].setRng(SimRandom::stream(SimRandom::kPlayerStreamBase + i));
+    }
+}
+
+void Market::setRnnModels(const std::vector<std::shared_ptr<const RNNAnalyzer>>& models) {
+    if (models.empty()) return;
+    for (size_t i = 0; i < m_playerV.size(); ++i) {
+        if (m_playerV[i].getBehaviour() == 4) {
+            m_playerV[i].setRnnModel(models[i % models.size()]);
+        }
+    }
 }

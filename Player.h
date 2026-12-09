@@ -5,8 +5,10 @@
 #include <vector>
 #include <map>
 #include <unordered_map>
+#include <memory>
 #include "Ticker.h"
 #include "TechnicalAnalyzer.h"
+#include "SimRandom.h"
 
 class Player {
 private:
@@ -19,7 +21,8 @@ private:
     int m_shortCount = 0;
     bool m_isBankrupt = false;
 
-    RNNAnalyzer m_rnnAnalyzer;
+    SimRandom::Rng m_rng;
+    std::shared_ptr<const RNNAnalyzer> m_rnnModel; // RNN traders do not trade without a model
     std::vector<size_t> m_watchlist;
     std::vector<double> m_historyRing; // Contiguous ring buffer: [slot * m_ringCap + pos]
     size_t m_ringCap = 0;
@@ -36,6 +39,10 @@ public:
 
     void setBehaviour(int b);
     int getBehaviour() const;
+
+    void setRng(SimRandom::Rng rng) { m_rng = rng; }
+    SimRandom::Rng& rng() { return m_rng; }
+    void setRnnModel(std::shared_ptr<const RNNAnalyzer> model) { m_rnnModel = std::move(model); }
 
     void setCapital(double c);
     double getCapital() const;

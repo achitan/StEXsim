@@ -8,6 +8,7 @@
 #include <random>
 #include <algorithm>
 #include <thread>
+#include <memory>
 
 #include "Ticker.h"
 #include "Player.h"
@@ -32,15 +33,18 @@ private:
 	std::vector<double> m_priceMean;
 	std::vector<double> m_priceM2;
 	size_t m_priceCount = 0;
+	bool m_includeRnnTraders = true;
 	void initFastLookups();
 
 public:
 	static unsigned int date;
-	Market(long long n, long m = 100);
+	// includeRnnTraders = false splits retail players across Noise, Momentum and Value only
+	Market(long long n, long m = 100, bool includeRnnTraders = true);
 	Market(std::vector<Ticker> ts, std::vector<Player> ps);
 	Market(std::vector<Ticker> ts);
 	void createTickers(long long n);
 	void createPlayers(long m);
+	void setRnnModels(const std::vector<std::shared_ptr<const RNNAnalyzer>>& models);
 	void updateMarket();
 	void placeOrders();
 	unsigned int getDate();

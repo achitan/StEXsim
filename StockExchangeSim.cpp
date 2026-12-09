@@ -6,6 +6,9 @@
 #include <unordered_map>
 #include <random>
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
 
 #include "Player.h"
 #include "Ticker.h"
@@ -13,14 +16,61 @@
 #include "Plotter.h"
 #include "TechnicalAnalyzer.h"
 #include "MarketException.h"
+#include "RNNTraining.h"
 
 unsigned int Market::date = 0;
 
-int main() {
+namespace {
+	const char* const kTrainingDataFile = "rnn_training_data.csv";
+	constexpr std::uint64_t kTrainingBaseSeed = 1000;
+
+	// Works from the project folder (Visual Studio's default) and from the build output folder
+	std::filesystem::path findTrainingData(const char* exePath) {
+		if (std::filesystem::exists(kTrainingDataFile)) return kTrainingDataFile;
+		return std::filesystem::path(exePath).parent_path() / kTrainingDataFile;
+	}
+}
+
+int main(int argc, char* argv[]) {
 	long no_tickers = 2400;
 	long no_players = 10000;
 	try {
+		bool generateData = false;
+		std::filesystem::path dataPath;
+		for (int i = 1; i < argc; ++i) {
+			const std::string arg = argv[i];
+			if (arg == "--generate-training-data") {
+				generateData = true;
+			}
+			else if (arg == "--training-data" && i + 1 < argc) {
+				dataPath = argv[++i];
+			}
+			else if (arg == "--seed" && i + 1 < argc) {
+				SimRandom::setSeed(std::stoull(argv[++i]));
+			}
+			else {
+				std::cerr << "Usage: StockExchangeSim [--seed <n>] [--training-data <path>]\n"
+					<< "       StockExchangeSim --generate-training-data [--training-data <path>]" << std::endl;
+				return EXIT_FAILURE;
+			}
+		}
+
+		if (generateData) {
+			RNNTrainer::generateTrainingData(dataPath.empty() ? kTrainingDataFile : dataPath, kTrainingBaseSeed);
+			return EXIT_SUCCESS;
+		}
+
+		std::cout << "Seed: " << SimRandom::rootSeed() << std::endl;
+
+		const auto trainingStart = std::chrono::steady_clock::now();
+		const auto trainingData = RNNTrainer::loadTrainingData(dataPath.empty() ? findTrainingData(argv[0]) : dataPath);
+		const auto rnnModels = RNNTrainer::trainEnsemble(trainingData);
+		const std::chrono::duration<double> trainingTime = std::chrono::steady_clock::now() - trainingStart;
+		std::cout << "Trained " << rnnModels.size() << " RNN models on " << trainingData.size()
+			<< " price series in " << std::fixed << std::setprecision(2) << trainingTime.count() << "s" << std::endl;
+
 		Market market(no_tickers, no_players);
+		market.setRnnModels(rnnModels);
 
 		std::cout << "Starting Stock Exchange Simulation with " << no_tickers
 			<< " Tickers and " << no_players << " Players...\n" << std::endl;

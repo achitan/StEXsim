@@ -149,6 +149,7 @@ void Plotter::render() const {
     }
 
     // 3. Draw 5 Ordinate (Y-Axis) Ticks & Values on the Left Border
+    size_t bottomLabelEnd = 1; // First free column after the bottom-row y-axis value
     for (int i = 0; i < 5; ++i) {
         double ratio = static_cast<double>(i) / 4.0;
         double val = global_min + ratio * range;
@@ -170,6 +171,7 @@ void Plotter::render() const {
         std::ostringstream ss;
         ss << std::fixed << std::setprecision(1) << val;
         std::string val_str = ss.str();
+        if (i == 0) bottomLabelEnd = 1 + val_str.length();
 
         for (size_t j = 0; j < val_str.length() && (j + 1) < plot_width; ++j) {
             mutable_this->m_canvas[canvas_row][j + 1] = val_str[j];
@@ -198,8 +200,13 @@ void Plotter::render() const {
             std::string idx_str = std::to_string(data_idx);
 
             if (i == 0) {
-                for (size_t j = 0; j < idx_str.length() && (j + 1) < m_width; ++j) {
-                    mutable_this->m_canvas[m_height - 1][j + 1] = idx_str[j];
+                // Sits after the bottom y-axis value, which shares this row
+                size_t col = bottomLabelEnd + 1;
+                if (col + idx_str.length() < m_width - 1) {
+                    mutable_this->m_canvas[m_height - 1][col - 1] = '^';
+                    for (size_t j = 0; j < idx_str.length(); ++j) {
+                        mutable_this->m_canvas[m_height - 1][col + j] = idx_str[j];
+                    }
                 }
             }
             else if (i == num_x_ticks - 1) {

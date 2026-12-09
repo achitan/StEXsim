@@ -42,6 +42,9 @@
     <ClCompile Include="MarketException.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="RNNTraining.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Ticker.h">
@@ -68,5 +71,16 @@
     <ClInclude Include="MarketException.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="RNNTraining.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SimRandom.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <CopyFileToFolders Include="rnn_training_data.csv">
+      <Filter>Resource Files</Filter>
+    </CopyFileToFolders>
   </ItemGroup>
 </Project>

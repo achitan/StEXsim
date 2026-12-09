@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <iostream>
 
+SimRandom::Rng MarketEvent::m_rng;
 std::unordered_map<std::string, unsigned int> MarketEvent::m_lastEventDay;
 std::map<unsigned int, std::vector<std::pair<std::string, double>>> MarketEvent::m_dailyEvents;
 
 void MarketEvent::processEvents(std::vector<Ticker>& tickers, unsigned int currentDay) {
-    thread_local std::mt19937 re(std::random_device{}());
+    auto& re = m_rng;
 
     // Organic daily fundamental drift (~+7.6% annualized mean, ~11.5% annualized vol)
     std::normal_distribution<double> driftDist(0.0002, 0.006);
@@ -60,6 +61,7 @@ const std::map<unsigned int, std::vector<std::pair<std::string, double>>>& Marke
 }
 
 void MarketEvent::resetCooldowns() {
+    m_rng = SimRandom::stream(SimRandom::kEventStream);
     m_lastEventDay.clear();
     m_dailyEvents.clear();
 }

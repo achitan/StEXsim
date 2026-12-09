@@ -9,13 +9,13 @@
 
 // Constructors
 Player::Player(std::string n)
-    : m_name(n), m_capital(0.0), m_behaviour(1), m_rnnAnalyzer(1, 8) {}
+    : m_name(n), m_capital(0.0), m_behaviour(1) {}
 
 Player::Player(std::string n, double c)
-    : m_name(n), m_capital(c), m_behaviour(1), m_rnnAnalyzer(1, 8) {}
+    : m_name(n), m_capital(c), m_behaviour(1) {}
 
 Player::Player(std::string n, double c, int b)
-    : m_name(n), m_capital(c), m_behaviour(b), m_rnnAnalyzer(1, 8) {}
+    : m_name(n), m_capital(c), m_behaviour(b) {}
 
 // Getters & Setters
 std::string Player::getName() const {
@@ -283,7 +283,7 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
     // Do not place speculative trades on days when a margin call already queued forced orders
     if (!this->m_buymap.empty() || !this->m_sellmap.empty()) return;
 
-    thread_local std::mt19937 re(std::random_device{}());
+    auto& re = this->m_rng;
 
     // 1. Measured liquidity injection / rebalancing (12.5% chance) for non-fundamental typologies
     // Uses uniform reservoir sampling so multi-stock portfolios do not bias toward alphabetically first tickers.
@@ -364,7 +364,7 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 3: { // VALUE INVESTOR (Buy < 0.98x | Hold 0.98x-1.30x | Trim > 1.30x)
+    case 3: { // VALUE INVESTOR (Buy < 0.98x | Hold 0.98x-1.30x | Trim and short > 1.30x)
         const size_t wSize = m_watchlist.size();
 
         // Step A: Trim or exit ANY owned holding (including Day-0 positions) trading above 1.30x intrinsicValue
@@ -410,6 +410,29 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             }
         }
 
+        // Step A2: Short the most overvalued watchlist ticker above 1.30x intrinsicValue (margin checked at execution)
+        if (this->m_capital > 1000.0) {
+            size_t bestShortIdx = SIZE_MAX;
+            double highestRatio = 1.30;
+
+            for (size_t w = 0; w < wSize; ++w) {
+                size_t tIdx = m_watchlist[w];
+                double valRatio = tickers[tIdx].getValuationRatio();
+                if (valRatio > highestRatio) {
+                    highestRatio = valRatio;
+                    bestShortIdx = tIdx;
+                }
+            }
+
+            if (bestShortIdx != SIZE_MAX) {
+                double shortQty = (this->m_capital / 12.0) / tickers[bestShortIdx].getPrice();
+                if (shortQty >= 1.0) {
+                    this->addSellOrder(tickers[bestShortIdx].getName(), shortQty, currentDay + 3);
+                    break;
+                }
+            }
+        }
+
         // Step B: Buy deepest fundamental discount below 0.98x intrinsicValue
         if (this->m_capital <= 200.0) break;
 
@@ -432,13 +455,13 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         }
         break;
     }
-    case 4: { // RNN TRADER (Fee-aware +-1.5% signal thresholds)
-        if (this->m_capital <= 100.0 || m_ringCount < 5) break;
+    case 4: { // RNN TRADER (+-0.5% signal thresholds; trained predictions rarely exceed ~0.6%, round-trip fees are 0.1%)
+        if (!m_rnnModel || this->m_capital <= 100.0 || m_ringCount < 5) break;
 
         size_t bestBuyIdx = SIZE_MAX;
-        double bestUpside = 1.015;
+        double bestUpside = 1.005;
         size_t bestShortIdx = SIZE_MAX;
-        double bestDownside = 0.985;
+        double bestDownside = 0.995;
         double shortTickerPrice = 0.0;
 
         const size_t wSize = m_watchlist.size();
@@ -447,7 +470,7 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
             double currentPrice = slot[newestPos];
             if (currentPrice <= 0.0) continue;
 
-            double predictedPrice = m_rnnAnalyzer.predictLastRing(slot, m_ringCap, oldestPos, m_ringCount);
+            double predictedPrice = m_rnnModel->predictLastRing(slot, m_ringCap, oldestPos, m_ringCount);
             double predictedRatio = predictedPrice / currentPrice;
 
             if (predictedRatio > bestUpside) {
