@@ -58,7 +58,8 @@ void MarketMechanics::purgeExpiredAndBankrupt(size_t tIdx, const std::vector<Pla
     }
 }
 
-void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay) {
+void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay,
+    const std::unordered_map<std::string, size_t>* tickerIndex) {
     const size_t numTickers = std::min(tickers.size(), m_bidBooks.size());
     if (numTickers == 0) return;
 
@@ -132,28 +133,33 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                 Player& seller = players[bestAsk.playerIdx];
 
                 // Pre-trade buyer affordability guard (including transaction fee):
-                // Long purchases cannot draw cash below 0; short-covering buys remain allowed.
+                // Long purchases cannot draw cash below 0; only the short-covering portion is exempt.
                 double buyerShares = buyer.getShares(tName);
+                long long coverQty = (buyerShares < 0.0)
+                    ? static_cast<long long>(std::ceil(-buyerShares))
+                    : 0;
                 long long maxBuyQty = bestBid.quantity;
-                if (buyerShares >= 0.0) {
-                    double cash = buyer.getCapital();
+                if (maxBuyQty > coverQty) {
                     double unitCostWithFee = executionPrice * (1.0 + feeRate);
-                    long long affordable = (cash > 0.0)
-                        ? static_cast<long long>(std::floor(cash / unitCostWithFee))
+                    double cashAfterCover = buyer.getCapital() - static_cast<double>(coverQty) * unitCostWithFee;
+                    long long affordableLong = (cashAfterCover > 0.0)
+                        ? static_cast<long long>(std::floor(cashAfterCover / unitCostWithFee))
                         : 0;
-                    if (affordable <= 0) {
+                    long long allowedBuy = coverQty + affordableLong;
+                    if (allowedBuy <= 0) {
                         std::pop_heap(bids.begin(), bids.end(), CompareBids{});
                         bids.pop_back();
                         continue;
                     }
-                    if (affordable < maxBuyQty) {
-                        maxBuyQty = affordable;
+                    if (allowedBuy < maxBuyQty) {
+                        maxBuyQty = allowedBuy;
                     }
                 }
 
                 // Pre-trade seller inventory / margin guard:
                 // Long-only typologies (2: Momentum, 3: Value, 5: Investment Bank) cannot sell more than owned.
-                // Short-capable typologies (1: Noise, 4: RNN) require 50% initial margin on any short portion.
+                // Short-capable typologies (1: Noise, 4: RNN) need net worth of at least 50% of their
+                // total short exposure after the trade, so short proceeds add no extra shorting power.
                 double sellerShares = seller.getShares(tName);
                 long long ownedWhole = (sellerShares > 0.0)
                     ? static_cast<long long>(std::floor(sellerShares))
@@ -174,9 +180,11 @@ void MarketMechanics::processBook(std::vector<Ticker>& tickers, std::vector<Play
                     }
                 }
                 else if (maxSellQty > ownedWhole) {
-                    double marginPerShare = executionPrice * 0.5;
-                    long long maxShortAffordable = (seller.getCapital() > 0.0 && marginPerShare > 0.0)
-                        ? static_cast<long long>(std::floor(seller.getCapital() / marginPerShare))
+                    constexpr double initialMargin = 0.5;
+                    double shortHeadroom = seller.calculateNetWorth(tickers, tickerIndex) / initialMargin
+                        - seller.calculateShortExposure(tickers, tickerIndex);
+                    long long maxShortAffordable = (shortHeadroom > 0.0)
+                        ? static_cast<long long>(std::floor(shortHeadroom / executionPrice))
                         : 0;
                     long long maxAllowedSell = ownedWhole + maxShortAffordable;
                     if (maxAllowedSell <= 0) {

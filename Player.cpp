@@ -63,18 +63,7 @@ void Player::addBuyOrder(std::string t, double c, unsigned int d) {
 }
 
 void Player::addSellOrder(const std::string& tickerName, double quantity, unsigned int targetDay) {
-    double sharesOwned = this->getShares(tickerName);
-
-    // Short-selling pre-filter: require margin collateral when selling more than owned
-    if (quantity > sharesOwned) {
-        double shortShares = quantity - std::max(0.0, sharesOwned);
-        double estimatedCollateralNeeded = shortShares * 10.0;
-
-        if (m_capital < estimatedCollateralNeeded) {
-            return;
-        }
-    }
-
+    // Inventory and short margin are enforced at the execution price in MarketMechanics::processBook
     this->m_sellmap[tickerName].first += quantity;
     this->m_sellmap[tickerName].second = static_cast<int>(targetDay);
 }
@@ -140,12 +129,37 @@ double Player::calculateNetWorth(const std::vector<Ticker>& tickers,
     return total;
 }
 
+double Player::calculateShortExposure(const std::vector<Ticker>& tickers,
+    const std::unordered_map<std::string, size_t>* tickerIndex) const {
+    if (m_shortCount <= 0) return 0.0;
+
+    double exposure = 0.0;
+    for (const auto& holding : this->m_portofolio) {
+        if (holding.second >= 0.0) continue;
+        if (tickerIndex) {
+            auto idxIt = tickerIndex->find(holding.first);
+            if (idxIt != tickerIndex->end()) {
+                exposure -= holding.second * tickers[idxIt->second].getPrice();
+            }
+        }
+        else {
+            auto it = std::find_if(tickers.begin(), tickers.end(), [&](const Ticker& t) {
+                return t.getName() == holding.first;
+                });
+            if (it != tickers.end()) {
+                exposure -= holding.second * it->getPrice();
+            }
+        }
+    }
+    return exposure;
+}
+
 void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
     const std::unordered_map<std::string, size_t>* tickerIndex) {
-    if (m_isBankrupt || m_shortCount <= 0) return;
+    if (m_isBankrupt || (m_shortCount <= 0 && m_capital >= 0.0)) return;
 
     double currentNetWorth = this->calculateNetWorth(tickers, tickerIndex);
-    double shortExposure = 0.0;
+    double shortExposure = this->calculateShortExposure(tickers, tickerIndex);
 
     auto getPrice = [&](const std::string& name) -> double {
         if (tickerIndex) {
@@ -157,12 +171,6 @@ void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsign
             });
         return (it != tickers.end()) ? it->getPrice() : 0.0;
         };
-
-    for (const auto& holding : this->m_portofolio) {
-        if (holding.second < 0.0) {
-            shortExposure += std::abs(holding.second) * getPrice(holding.first);
-        }
-    }
 
     // Trigger margin call BEFORE net worth hits zero (25% maintenance margin)
     if (currentNetWorth < shortExposure * 0.25) {
@@ -180,16 +188,40 @@ void Player::checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsign
             }
         }
     }
+    else if (m_capital < 0.0) {
+        // Cash deficit: sell a proportional slice of every long, just enough to get back above zero.
+        // Forced sells are priced 3% under market; the 5% buffer covers fees and partial slippage.
+        double longValue = 0.0;
+        for (const auto& holding : this->m_portofolio) {
+            if (holding.second >= 1.0) {
+                longValue += holding.second * getPrice(holding.first);
+            }
+        }
+        if (longValue <= 0.0) return;
+
+        const double cashToRaise = -m_capital * 1.05 / 0.97;
+        const double sellFraction = std::min(1.0, cashToRaise / longValue);
+        for (const auto& holding : this->m_portofolio) {
+            if (holding.second >= 1.0 && getPrice(holding.first) > 0.0) {
+                const double wholeShares = std::floor(holding.second);
+                this->addSellOrder(holding.first, std::min(wholeShares, std::ceil(wholeShares * sellFraction)), currentDay);
+            }
+        }
+    }
 }
 
 void Player::handleBankruptcy(const std::vector<Ticker>& tickers,
+    std::map<std::string, double>& clearingLedger,
     const std::unordered_map<std::string, size_t>* tickerIndex) {
     // True O(1) fast path: cannot be insolvent if cash >= 0 and holding no shorts
     if (m_isBankrupt || (this->m_capital >= 0.0 && this->m_shortCount <= 0)) return;
 
     if (this->calculateNetWorth(tickers, tickerIndex) < 0.0) {
         this->m_isBankrupt = true;
-        this->m_portofolio.clear(); // Seize longs and close out shorts
+        for (const auto& holding : this->m_portofolio) {
+            clearingLedger[holding.first] += holding.second; // Longs and shorts stay on the books
+        }
+        this->m_portofolio.clear();
         this->m_buymap.clear();     // Drop any pending unsubmitted orders
         this->m_sellmap.clear();
         this->m_shortCount = 0;
@@ -289,7 +321,8 @@ void Player::makeDecision(const std::vector<Ticker>& tickers, unsigned int curre
         if (this->m_capital <= 100.0) break;
 
         std::uniform_int_distribution<size_t> distTick(0, tickers.size() - 1);
-        std::uniform_real_distribution<double> distCap(50.0, this->m_capital / 5.0);
+        // $50 minimum ticket; below $250 of cash, capital / 5 would fall under that minimum
+        std::uniform_real_distribution<double> distCap(50.0, std::max(50.0, this->m_capital / 5.0));
 
         const auto& chosenTicker = tickers[distTick(re)];
         double spend = distCap(re);

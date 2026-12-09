@@ -20,6 +20,10 @@ long long Ticker::getVolume() const {
     return this->m_volume;
 }
 
+long long Ticker::getTradedVolume() const {
+    return this->m_tradedVolume;
+}
+
 double Ticker::getPrice() const {
     return this->m_price;
 }
@@ -50,7 +54,7 @@ void Ticker::driftIntrinsicValue(double factor) {
 
 void Ticker::emitVolume(long long quantity, double executionPrice) {
     if (quantity > 0) {
-        this->m_volume += quantity;
+        this->m_tradedVolume += quantity;
     }
     if (executionPrice > 0.0) {
         this->m_price = std::max(0.01, executionPrice);

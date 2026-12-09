@@ -5,7 +5,8 @@
 class Ticker {
 private:
     std::string m_name;
-    long long m_volume;
+    long long m_volume;             // Shares outstanding (fixed by trading)
+    long long m_tradedVolume = 0;   // Cumulative shares traded
     double m_price;
     double m_intrinsicValue;
 
@@ -15,6 +16,7 @@ public:
 
     const std::string& getName() const;
     long long getVolume() const;
+    long long getTradedVolume() const;
     double getPrice() const;
     long long getCapitalization() const;
 

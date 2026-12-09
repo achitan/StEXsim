@@ -50,6 +50,8 @@ public:
 
     double calculateNetWorth(const std::vector<Ticker>& tickers,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
+    double calculateShortExposure(const std::vector<Ticker>& tickers,
+        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr) const;
 
     const std::map<std::string, std::pair<double, int>>& getBuyOrders() const;
     const std::map<std::string, std::pair<double, int>>& getSellOrders() const;
@@ -62,6 +64,7 @@ public:
     void checkAndHandleMarginCall(const std::vector<Ticker>& tickers, unsigned int currentDay,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
     void handleBankruptcy(const std::vector<Ticker>& tickers,
+        std::map<std::string, double>& clearingLedger,
         const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
     bool isBankrupt() const { return m_isBankrupt; }
 };

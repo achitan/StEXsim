@@ -19,6 +19,7 @@ private:
 	std::vector<Ticker> m_tickerV;
 	std::vector<Player> m_playerV;
 	std::map<std::string, std::vector<double>> m_priceHistory;
+	std::map<std::string, double> m_clearingLedger; // Net positions seized from bankrupt players
 	std::vector<double> m_percCap;
 	std::vector<double> m_percPrice;
 	std::vector<double> m_volatility;
@@ -49,6 +50,7 @@ public:
 	std::vector<double> getCoherence();
 	const std::vector<Player>& getPlayers() const;
 	const std::vector<Ticker>& getTickers() const;
+	const std::map<std::string, double>& getClearingLedger() const;
 	void readMarket(Player p);
 	std::vector<double> getTickerPriceHisto(std::string t);
 };

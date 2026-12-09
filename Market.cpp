@@ -44,13 +44,7 @@ void Market::createTickers(long long n) {
         t += static_cast<char>(r_char(re));
     }
     std::sort(ticks.begin(), ticks.end());
-    auto iterTicks = ticks.begin() + 1;
-    for (; iterTicks != ticks.end(); ++iterTicks) {
-        if ((*iterTicks).compare(*(iterTicks - 1)) == 0) {
-            ticks.erase(iterTicks);
-            --iterTicks;
-        }
-    }
+    ticks.erase(std::unique(ticks.begin(), ticks.end()), ticks.end());
     std::vector<long long> volumes(ticks.size());
     std::vector<double> prices(ticks.size());
     std::uniform_int_distribution<long long> r_longlong(100'000, 1'000'000);
@@ -91,6 +85,13 @@ void Market::createPlayers(long m) {
     std::uniform_real_distribution<double> distEquityRatio(0.40, 0.60);              // Balanced ~50/50 cash vs equity
     std::uniform_int_distribution<size_t> distTick(0, numTickers > 0 ? numTickers - 1 : 0);
 
+    // Day-0 holdings cannot exceed shares outstanding; budget that finds no shares stays in cash
+    std::vector<double> remainingFloat;
+    remainingFloat.reserve(numTickers);
+    for (const auto& t : this->m_tickerV) {
+        remainingFloat.push_back(static_cast<double>(t.getVolume()));
+    }
+
     for (size_t playerIndex = 0; playerIndex < numPlayers; ++playerIndex) {
         std::string playerName = "Player" + std::to_string(playerIndex + 1);
 
@@ -106,11 +107,14 @@ void Market::createPlayers(long m) {
             // Spread institutional Day-0 equity across the entire ticker universe for market-wide ask depth
             if (numTickers > 0) {
                 double perTickerBudget = equityBudget / static_cast<double>(numTickers);
-                for (const auto& t : this->m_tickerV) {
+                for (size_t tIdx = 0; tIdx < numTickers; ++tIdx) {
+                    const auto& t = this->m_tickerV[tIdx];
                     double price = t.getPrice();
                     double shares = (price > 0.0) ? std::floor(perTickerBudget / price) : 0.0;
+                    shares = std::min(shares, remainingFloat[tIdx]);
                     if (shares >= 1.0) {
                         ibPlayer.addPortofolio(t.getName(), shares);
+                        remainingFloat[tIdx] -= shares;
                         cashRemaining += (perTickerBudget - shares * price);
                     }
                     else {
@@ -156,8 +160,10 @@ void Market::createPlayers(long m) {
                     const auto& t = this->m_tickerV[picked[k]];
                     double price = t.getPrice();
                     double shares = (price > 0.0) ? std::floor(perSlotBudget / price) : 0.0;
+                    shares = std::min(shares, remainingFloat[picked[k]]);
                     if (shares >= 1.0) {
                         newPlayer.addPortofolio(t.getName(), shares);
+                        remainingFloat[picked[k]] -= shares;
                         cashRemaining += (perSlotBudget - shares * price);
                     }
                     else {
@@ -210,11 +216,11 @@ void Market::updateMarket() {
     // 3. Exogenous fundamental drift/events, order placement, and matching
     MarketEvent::processEvents(this->m_tickerV, date);
     this->placeOrders();
-    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date);
+    this->m_mechanics.processBook(this->m_tickerV, this->m_playerV, date, &this->m_tickerIndex);
 
     // 4. Declare bankruptcy for anyone still insolvent AFTER settlement
     for (auto& player : this->m_playerV) {
-        player.handleBankruptcy(this->m_tickerV, &this->m_tickerIndex);
+        player.handleBankruptcy(this->m_tickerV, this->m_clearingLedger, &this->m_tickerIndex);
     }
 
     ++date;
@@ -304,7 +310,11 @@ void Market::placeOrders() {
                                 }
                                 targetPrice = std::max(0.01, targetPrice);
 
-                                double quantity = ord.second.first / targetPrice;
+                                // A forced cover closes the actual short; its dollar amount was priced
+                                // before today's market events and would buy the wrong share count
+                                double quantity = isMarginCall
+                                    ? std::ceil(-p.getShares(ord.first))
+                                    : ord.second.first / targetPrice;
                                 if (quantity >= 1.0) {
                                     localOrders.push_back({ idxIt->second, targetPrice,
                                                             static_cast<long long>(quantity), true, j, expiryDay });
@@ -455,6 +465,10 @@ const std::vector<Player>& Market::getPlayers() const {
 
 const std::vector<Ticker>& Market::getTickers() const {
     return this->m_tickerV;
+}
+
+const std::map<std::string, double>& Market::getClearingLedger() const {
+    return this->m_clearingLedger;
 }
 
 std::vector<double> Market::getVolatility() {

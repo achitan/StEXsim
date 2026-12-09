@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <algorithm>
 #include "Ticker.h"
 #include "Player.h"
@@ -50,5 +51,6 @@ public:
 
     void addOrder(size_t tickerIdx, double price, long long quantity, bool isBuy,
         size_t playerIdx, unsigned int expiryDay);
-    void processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay);
+    void processBook(std::vector<Ticker>& tickers, std::vector<Player>& players, unsigned int currentDay,
+        const std::unordered_map<std::string, size_t>* tickerIndex = nullptr);
 };
